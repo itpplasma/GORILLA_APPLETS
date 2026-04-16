@@ -17,6 +17,7 @@
   use divertor_heat_loads_mod, only: calc_divertor_heat_loads
   use self_consistent_electric_field_mod, only: calc_self_consistent_electric_field
   use anomalous_transport_mod, only: calc_anomalous_transport
+  use screening_current_mod, only: calc_screening_current
 !
   implicit none
 !
@@ -143,6 +144,12 @@
         case(13) !Calculate anomalous transport
 !
             call calc_anomalous_transport
+!
+!-------------------------------------------------------------------------------------------!
+!
+        case(14) !Calculate screening current (delta-f Monte Carlo)
+!
+            call calc_screening_current
 !
 !-------------------------------------------------------------------------------------------!
 !

@@ -32,6 +32,7 @@ add_library(GORILLA_APPLETS STATIC
   self_consistent_electric_field_mod.f90
   profile_data_mod.f90
   perturbation_field_mod.f90
+  screening_current_mod.f90
   )
 target_link_libraries(GORILLA_APPLETS 
   GORILLA
