@@ -30,6 +30,8 @@ add_library(GORILLA_APPLETS STATIC
   volume_integrals_and_sqrt_g_mod.f90
   zzg.f90
   self_consistent_electric_field_mod.f90
+  profile_data_mod.f90
+  perturbation_field_mod.f90
   )
 target_link_libraries(GORILLA_APPLETS 
   GORILLA
