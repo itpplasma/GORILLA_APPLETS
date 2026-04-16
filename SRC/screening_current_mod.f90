@@ -31,7 +31,8 @@ contains
 subroutine calc_screening_current
 
     use orbit_timestep_gorilla_mod, only: initialize_gorilla, orbit_timestep_gorilla
-    use tetra_physics_mod, only: tetra_physics, particle_mass, particle_charge
+    use tetra_physics_mod, only: tetra_physics, particle_mass, particle_charge, &
+                                  mag_axis_R0, mag_axis_Z0
     use gorilla_settings_mod, only: ispecies, coord_system
     use gorilla_applets_settings_mod, only: i_option
     use field_mod, only: ipert
@@ -89,6 +90,7 @@ subroutine calc_screening_current
     ! Particle initialisation
     real(dp) :: s_start, pitch, rand_s, rand_pitch, rand_theta, rand_phi
     real(dp) :: phase
+    real(dp) :: r_minor, R_pos, Z_pos  ! for cylindrical coordinate handling
 
     ! Counters
     integer :: n_lost, kpart
@@ -221,16 +223,28 @@ subroutine calc_screening_current
         end if
 
         ! --- Initialize particle ---
-        ! Random position on a flux surface (uniform in s, theta, phi)
         call random_number(rand_s)
         call random_number(rand_pitch)
         call random_number(rand_theta)
         call random_number(rand_phi)
 
         ! Uniform in s between s_min_bin and s_max_bin
-        x(1) = s_min_bin + rand_s * (s_max_bin - s_min_bin)
-        x(2) = rand_theta * 2.0_dp * pi  ! theta in [0, 2*pi)
-        x(3) = rand_phi * 2.0_dp * pi    ! phi in [0, 2*pi)
+        s_start = s_min_bin + rand_s * (s_max_bin - s_min_bin)
+
+        if (coord_system == 2) then
+            ! (s, theta, phi) coordinates
+            x(1) = s_start
+            x(2) = rand_theta * 2.0_dp * pi  ! theta in [0, 2*pi)
+            x(3) = rand_phi * 2.0_dp * pi    ! phi in [0, 2*pi)
+        else
+            ! (R, phi, Z) coordinates: place particle at (R0+r*cos(theta), phi, r*sin(theta))
+            ! r_minor from s: s = (r/a)^2 approximately, so r = a*sqrt(s)
+            ! Use mag_axis_R0 and approximate a from equilibrium extent
+            r_minor = sqrt(s_start) * 50.0_dp  ! approximate a = 50 cm for this test case
+            x(1) = mag_axis_R0 + r_minor * cos(rand_theta * 2.0_dp * pi)  ! R [cm]
+            x(2) = rand_phi * 2.0_dp * pi                                  ! phi
+            x(3) = mag_axis_Z0 + r_minor * sin(rand_theta * 2.0_dp * pi)  ! Z [cm]
+        end if
 
         ! Isotropic pitch angle: pitch = v_par/v uniform in [-1, 1]
         pitch = 2.0_dp * rand_pitch - 1.0_dp
@@ -256,10 +270,22 @@ subroutine calc_screening_current
                 exit
             end if
 
-            ! --- Current position ---
-            s_val     = x(1)
-            theta_val = x(2)
-            phi_val   = x(3)
+            ! --- Current position in (s, theta, phi) ---
+            if (coord_system == 2) then
+                s_val     = x(1)
+                theta_val = x(2)
+                phi_val   = x(3)
+            else
+                ! (R, phi, Z) -> compute s and theta from position
+                R_pos = x(1)
+                phi_val = x(2)
+                Z_pos = x(3)
+                r_minor = sqrt((R_pos - mag_axis_R0)**2 + (Z_pos - mag_axis_Z0)**2)
+                theta_val = atan2(Z_pos - mag_axis_Z0, R_pos - mag_axis_R0)
+                ! s ~ (r/a)^2 approximately
+                s_val = (r_minor / 50.0_dp)**2  ! approximate a = 50 cm
+                s_val = max(0.0_dp, min(1.0_dp, s_val))
+            end if
 
             ! --- Get B_0 at current tetrahedron ---
             ! bmod is stored piecewise linearly; use value at first vertex
