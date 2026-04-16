@@ -7,26 +7,18 @@ project (GORILLA_APPLETS
 
 enable_language(Fortran)
 
-if(UNIX AND NOT APPLE)
-  include_directories(/usr/include)
-elseif(APPLE)
-  if(CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
-    include_directories(/opt/local/include)
-  elseif(CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
-    include_directories(/usr/local/include)
-  endif()
-endif()
-
 find_package(BLAS REQUIRED)
 find_package(LAPACK REQUIRED)
 find_package(netCDF REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(NETCDF_C REQUIRED netcdf)
+pkg_check_modules(NETCDF_FORTRAN REQUIRED netcdf-fortran)
+include_directories(${NETCDF_FORTRAN_INCLUDE_DIRS} ${NETCDF_C_INCLUDE_DIRS})
+link_directories(${NETCDF_FORTRAN_LIBRARY_DIRS} ${NETCDF_C_LIBRARY_DIRS})
 
 add_compile_options(-g -fbacktrace -ffpe-trap=zero,overflow,invalid -fbounds-check -fopenmp)
 add_link_options(-g -fbacktrace -ffpe-trap=zero,overflow,invalid -fbounds-check -fopenmp)
 
-if(APPLE)
-  add_link_options(-L/opt/local/lib)
-endif()
 
 add_subdirectory(SRC)
 add_subdirectory(SRC_CORE)
