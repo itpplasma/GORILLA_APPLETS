@@ -262,12 +262,11 @@ subroutine calc_screening_current
         iface = -1
         weight = 0.0_dp
 
-        ! Record initial position for binning
-        s_val = s_start
-        theta_val = rand_theta * 2.0_dp * pi
-        phi_val = rand_phi * 2.0_dp * pi
-
-        ! --- Time-stepping loop: trace orbit and accumulate weight ---
+        ! --- Time-stepping loop ---
+        ! Following the existing applet pattern: at each orbit step,
+        ! deposit the current weight * v_par into the spatial grid
+        ! (radial bin + toroidal Fourier projection).
+        ! The weight evolves via the delta-f source term.
         do i = 1, n_time_steps
 
             ! Advance orbit one time step
@@ -324,20 +323,23 @@ subroutine calc_screening_current
             ! Accumulate weight along orbit (time integral of source)
             weight = weight + w_dot * dt
 
-        end do  ! time steps
+            ! --- Deposit into spatial grid at CURRENT position ---
+            ! Like the existing applet: deposit weight * v_par * dt
+            ! at each step along the orbit, with Fourier projection
+            ! exp(-i*(m*theta + n*phi)) for the (m,n) harmonic.
+            ibin = int((s_val - s_min_bin) / ds_bin) + 1
+            if (ibin >= 1 .and. ibin <= n_radial_bins) then
+                phase = real(m_mode, dp) * theta_val + real(n_mode, dp) * phi_val
+                jpar_re_thread(ibin) = jpar_re_thread(ibin) &
+                    + weight * vpar * cos(phase) * dt
+                jpar_im_thread(ibin) = jpar_im_thread(ibin) &
+                    - weight * vpar * sin(phase) * dt
+                df_re_thread(ibin) = df_re_thread(ibin) &
+                    + weight * cos(phase) * dt
+                bin_count_thread(ibin) = bin_count_thread(ibin) + dt
+            end if
 
-        ! --- Bin accumulated weight at INITIAL position ---
-        ! The weight w = integral of w_dot along orbit already contains the
-        ! (m,n) Fourier structure through delta_B_psi ~ cos(m*theta + n*phi)
-        ! evaluated along the orbit.  At the resonance q=m/n, contributions
-        ! add coherently; away from resonance they oscillate and cancel.
-        ! No additional Fourier projection needed — bin v_par * w directly.
-        ibin = int((s_start - s_min_bin) / ds_bin) + 1
-        if (ibin >= 1 .and. ibin <= n_radial_bins) then
-            jpar_re_thread(ibin) = jpar_re_thread(ibin) + (pitch * v) * weight
-            df_re_thread(ibin) = df_re_thread(ibin) + weight
-            bin_count_thread(ibin) = bin_count_thread(ibin) + 1.0_dp
-        end if
+        end do  ! time steps
 
     end do  ! particles
     !$OMP END DO
