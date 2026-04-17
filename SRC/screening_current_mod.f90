@@ -256,7 +256,12 @@ subroutine calc_screening_current
         iface = -1
         weight = 0.0_dp
 
-        ! --- Time-stepping loop ---
+        ! Record initial position for binning
+        s_val = s_start
+        theta_val = rand_theta * 2.0_dp * pi
+        phi_val = rand_phi * 2.0_dp * pi
+
+        ! --- Time-stepping loop: trace orbit and accumulate weight ---
         do i = 1, n_time_steps
 
             ! Advance orbit one time step
@@ -270,26 +275,22 @@ subroutine calc_screening_current
                 exit
             end if
 
-            ! --- Current position in (s, theta, phi) ---
+            ! --- Current position along orbit ---
             if (coord_system == 2) then
                 s_val     = x(1)
                 theta_val = x(2)
                 phi_val   = x(3)
             else
-                ! (R, phi, Z) -> compute s and theta from position
                 R_pos = x(1)
                 phi_val = x(2)
                 Z_pos = x(3)
                 r_minor = sqrt((R_pos - mag_axis_R0)**2 + (Z_pos - mag_axis_Z0)**2)
                 theta_val = atan2(Z_pos - mag_axis_Z0, R_pos - mag_axis_R0)
-                ! s ~ (r/a)^2 approximately
-                s_val = (r_minor / 50.0_dp)**2  ! approximate a = 50 cm
+                s_val = (r_minor / 50.0_dp)**2
                 s_val = max(0.0_dp, min(1.0_dp, s_val))
             end if
 
             ! --- Get B_0 at current tetrahedron ---
-            ! bmod is stored piecewise linearly; use value at first vertex
-            ! as leading order (gradient corrections are small within one tet)
             bmod_local = tetra_physics(ind_tetr)%bmod1
 
             ! --- Evaluate profiles at current s ---
@@ -299,39 +300,37 @@ subroutine calc_screening_current
             call eval_delta_B_psi(s_val, theta_val, phi_val, dB_psi)
 
             ! --- Compute weight source (Eq. 4-5, Albert 2016) ---
-            ! Select species temperature
             if (ispecies == 1) then
-                T_alpha = pv%Te * ev2erg  ! convert to erg
+                T_alpha = pv%Te * ev2erg
                 A1 = pv%dlnn_ds + (e_alpha / T_alpha) * pv%dPhi0_ds &
                      - 1.5_dp * pv%dlnTe_ds
                 A2 = pv%dlnTe_ds
             else
-                T_alpha = pv%Ti * ev2erg  ! convert to erg
+                T_alpha = pv%Ti * ev2erg
                 A1 = pv%dlnn_ds + (e_alpha / T_alpha) * pv%dPhi0_ds &
                      - 1.5_dp * pv%dlnTi_ds
                 A2 = pv%dlnTi_ds
             end if
 
-            ! w_dot = -v_par * (dB_psi / B_0) * (A1 + A2 * m_alpha * v^2 / (2*T_alpha))
             w_dot = -vpar * (dB_psi / bmod_local) * &
                     (A1 + A2 * m_alpha * v2 / (2.0_dp * T_alpha))
 
-            ! Accumulate weight
+            ! Accumulate weight along orbit (time integral of source)
             weight = weight + w_dot * dt
 
-            ! --- Bin the weighted current: v_par * w ---
-            ! Decompose into (m,n) Fourier component:
-            !   j_par^(m,n)(s) = <v_par * w * exp(-i*(m*theta + n*phi))>
-            ! The real and imaginary parts are accumulated separately.
-            ibin = int((s_val - s_min_bin) / ds_bin) + 1
-            if (ibin >= 1 .and. ibin <= n_radial_bins) then
-                phase = real(m_mode, dp) * theta_val + real(n_mode, dp) * phi_val
-                jpar_re_thread(ibin) = jpar_re_thread(ibin) + vpar * weight * cos(phase)
-                jpar_im_thread(ibin) = jpar_im_thread(ibin) - vpar * weight * sin(phase)
-                bin_count_thread(ibin) = bin_count_thread(ibin) + 1.0_dp
-            end if
-
         end do  ! time steps
+
+        ! --- Bin accumulated weight at INITIAL position ---
+        ! The weight w = integral of w_dot along orbit already contains the
+        ! (m,n) Fourier structure through delta_B_psi ~ cos(m*theta + n*phi)
+        ! evaluated along the orbit.  At the resonance q=m/n, contributions
+        ! add coherently; away from resonance they oscillate and cancel.
+        ! No additional Fourier projection needed — bin v_par * w directly.
+        ibin = int((s_start - s_min_bin) / ds_bin) + 1
+        if (ibin >= 1 .and. ibin <= n_radial_bins) then
+            jpar_re_thread(ibin) = jpar_re_thread(ibin) + (pitch * v) * weight
+            bin_count_thread(ibin) = bin_count_thread(ibin) + 1.0_dp
+        end if
 
     end do  ! particles
     !$OMP END DO
