@@ -86,6 +86,8 @@ subroutine calc_screening_current
     ! Per-thread accumulators
     real(dp), allocatable :: jpar_re_thread(:), jpar_im_thread(:)
     real(dp), allocatable :: bin_count_thread(:)
+    ! delta-f accumulator (weight without v_par factor)
+    real(dp), allocatable :: df_re(:), df_re_thread(:)
 
     ! Particle initialisation
     real(dp) :: s_start, pitch, rand_s, rand_pitch, rand_theta, rand_phi
@@ -169,10 +171,12 @@ subroutine calc_screening_current
     ! ============================================================
     ds_bin = (s_max_bin - s_min_bin) / real(n_radial_bins, dp)
     allocate(jpar_re(n_radial_bins), jpar_im(n_radial_bins), bin_count(n_radial_bins))
+    allocate(df_re(n_radial_bins))
     allocate(s_bin_centers(n_radial_bins))
     jpar_re = 0.0_dp
     jpar_im = 0.0_dp
     bin_count = 0.0_dp
+    df_re = 0.0_dp
     do i = 1, n_radial_bins
         s_bin_centers(i) = s_min_bin + (real(i, dp) - 0.5_dp) * ds_bin
     end do
@@ -203,14 +207,16 @@ subroutine calc_screening_current
     !$OMP&         t_remain, weight, w_dot, s_val, theta_val, phi_val, &
     !$OMP&         bmod_local, dB_psi, pv, A1, A2, T_alpha, phase, pitch, &
     !$OMP&         rand_s, rand_pitch, rand_theta, rand_phi, &
-    !$OMP&         jpar_re_thread, jpar_im_thread, bin_count_thread)
+    !$OMP&         jpar_re_thread, jpar_im_thread, bin_count_thread, df_re_thread)
 
     ! Per-thread accumulators
     allocate(jpar_re_thread(n_radial_bins), jpar_im_thread(n_radial_bins))
     allocate(bin_count_thread(n_radial_bins))
+    allocate(df_re_thread(n_radial_bins))
     jpar_re_thread = 0.0_dp
     jpar_im_thread = 0.0_dp
     bin_count_thread = 0.0_dp
+    df_re_thread = 0.0_dp
 
     !$OMP DO SCHEDULE(dynamic, 10)
     do p = 1, n_particles
@@ -329,6 +335,7 @@ subroutine calc_screening_current
         ibin = int((s_start - s_min_bin) / ds_bin) + 1
         if (ibin >= 1 .and. ibin <= n_radial_bins) then
             jpar_re_thread(ibin) = jpar_re_thread(ibin) + (pitch * v) * weight
+            df_re_thread(ibin) = df_re_thread(ibin) + weight
             bin_count_thread(ibin) = bin_count_thread(ibin) + 1.0_dp
         end if
 
@@ -339,10 +346,11 @@ subroutine calc_screening_current
     !$OMP CRITICAL
     jpar_re = jpar_re + jpar_re_thread
     jpar_im = jpar_im + jpar_im_thread
+    df_re = df_re + df_re_thread
     bin_count = bin_count + bin_count_thread
     !$OMP END CRITICAL
 
-    deallocate(jpar_re_thread, jpar_im_thread, bin_count_thread)
+    deallocate(jpar_re_thread, jpar_im_thread, bin_count_thread, df_re_thread)
 
     !$OMP END PARALLEL
 
@@ -357,6 +365,7 @@ subroutine calc_screening_current
         if (bin_count(i) > 0.0_dp) then
             jpar_re(i) = jpar_re(i) / bin_count(i)
             jpar_im(i) = jpar_im(i) / bin_count(i)
+            df_re(i) = df_re(i) / bin_count(i)
         end if
     end do
 
@@ -366,10 +375,10 @@ subroutine calc_screening_current
     write(inp_unit, '(A,I4,A,I4)') '# m = ', m_mode, ', n = ', n_mode
     write(inp_unit, '(A,I8,A,I8,A,ES12.4)') '# n_particles = ', n_particles, &
         ', n_time_steps = ', n_time_steps, ', t_corr = ', t_correlation
-    write(inp_unit, '(A)') '# s_center    Re(j_par)    Im(j_par)    |j_par|    bin_count'
+    write(inp_unit, '(A)') '# s_center    Re(j_par)    Im(j_par)    |j_par|    bin_count    delta_f'
     do i = 1, n_radial_bins
-        write(inp_unit, '(5ES16.8)') s_bin_centers(i), jpar_re(i), jpar_im(i), &
-            sqrt(jpar_re(i)**2 + jpar_im(i)**2), bin_count(i)
+        write(inp_unit, '(6ES16.8)') s_bin_centers(i), jpar_re(i), jpar_im(i), &
+            sqrt(jpar_re(i)**2 + jpar_im(i)**2), bin_count(i), df_re(i)
     end do
     close(inp_unit)
 
@@ -379,7 +388,7 @@ subroutine calc_screening_current
     print *, ' Screening current calculation complete'
     print *, '=========================================================='
 
-    deallocate(jpar_re, jpar_im, bin_count, s_bin_centers)
+    deallocate(jpar_re, jpar_im, bin_count, s_bin_centers, df_re)
 
 end subroutine calc_screening_current
 
