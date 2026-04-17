@@ -329,7 +329,7 @@ subroutine calc_screening_current
             ! exp(-i*(m*theta + n*phi)) for the (m,n) harmonic.
             ibin = int((s_val - s_min_bin) / ds_bin) + 1
             if (ibin >= 1 .and. ibin <= n_radial_bins) then
-                phase = real(m_mode, dp) * theta_val + real(n_mode, dp) * phi_val
+                phase = real(m_mode, dp) * theta_val - real(n_mode, dp) * phi_val
                 jpar_re_thread(ibin) = jpar_re_thread(ibin) &
                     + weight * vpar * cos(phase) * dt
                 jpar_im_thread(ibin) = jpar_im_thread(ibin) &

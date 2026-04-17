@@ -9,7 +9,7 @@
 ! the GORILLA flux coordinate s).  Along an orbit at position (s, theta, phi),
 ! the real perturbation is reconstructed as:
 !
-!   delta_B_psi(s, theta, phi) = Re[ delta_B_hat(s) * exp(i*(m*theta + n*phi)) ]
+!   delta_B_psi(s, theta, phi) = Re[ delta_B_hat(s) * exp(i*(m*theta - n*phi)) ]
 !
 ! Input file format (three columns):
 !   r_eff [cm]    Re(delta_B_psi) [Gauss]    Im(delta_B_psi) [Gauss]
@@ -155,8 +155,9 @@ end subroutine load_perturbation_field
 ! Evaluate delta_B_psi at a particle position (s, theta, phi)
 !
 ! Returns the real value:
-!   delta_B_psi = Re[ delta_B_hat(s) * exp(i*(m*theta + n*phi)) ]
+!   delta_B_psi = Re[ delta_B_hat(s) * exp(i*(m*theta - n*phi)) ]
 !               = Re(dB_hat)*cos(phase) - Im(dB_hat)*sin(phase)
+! Standard tokamak convention: resonance at q = m/n > 0
 ! ============================================================
 subroutine eval_delta_B_psi(s_val, theta, phi, dB_psi)
 
@@ -170,7 +171,7 @@ subroutine eval_delta_B_psi(s_val, theta, phi, dB_psi)
     call splint_pert(ns_pert, s_pert_grid, dB_re_spl, dB_re_dd, s_clamped, dB_re, dummy)
     call splint_pert(ns_pert, s_pert_grid, dB_im_spl, dB_im_dd, s_clamped, dB_im, dummy)
 
-    phase = real(pert_m_mode, dp) * theta + real(pert_n_mode, dp) * phi
+    phase = real(pert_m_mode, dp) * theta - real(pert_n_mode, dp) * phi
 
     dB_psi = dB_re * cos(phase) - dB_im * sin(phase)
 
