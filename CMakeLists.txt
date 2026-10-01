@@ -145,3 +145,12 @@ if(BUILD_TESTING)
     target_link_libraries(test_rmp_equilibrium_potential.x GORILLA_APPLETS)
     add_test(NAME rmp_equilibrium_potential COMMAND test_rmp_equilibrium_potential.x)
 endif()
+
+# Exact cylinder provider. It needs the characteristic backend, not a toroidal mesh.
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/cylindrical_modules")
+add_executable(gorilla_cylindrical_response.x
+    SRC/rmp_response_currents/cylindrical_electron_response_mod.f90
+    SRC/rmp_response_currents/cylindrical_response_main.f90)
+set_target_properties(gorilla_cylindrical_response.x PROPERTIES
+    Fortran_MODULE_DIRECTORY "${CMAKE_BINARY_DIR}/cylindrical_modules")
+target_link_libraries(gorilla_cylindrical_response.x GORILLA)
