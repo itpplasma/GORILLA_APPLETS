@@ -45,6 +45,13 @@ program island_flattening_main
     real(dp), allocatable :: hw(:,:,:), he(:,:,:), hc(:,:,:), hs(:,:,:)
     integer :: np_prof, ipert, iu, im, n_steps, steps_per_window
     integer(i8) :: lost_inner, lost_outer, coll_errors
+    ! Per-thread accumulators. Internal procedures must not update the host arrays
+    ! directly: host-associated variables are not privatized by an OpenMP reduction.
+    type :: acc_t
+        real(dp), allocatable :: w(:,:,:), e(:,:,:), c(:,:,:), s(:)
+        integer(i8) :: lost_inner = 0, lost_outer = 0, coll_errors = 0
+    end type acc_t
+    type(acc_t) :: acc
     real(dp) :: t_start, t_mesh, wedge
 
     open(newunit=iu, file='flattening.inp', status='old', action='read')
@@ -73,47 +80,60 @@ program island_flattening_main
     lost_inner = 0; lost_outer = 0; coll_errors = 0
 
     t_start = omp_get_wtime()
-    !$omp parallel do schedule(dynamic, 4) reduction(+:hw, he, hc, hs, lost_inner, lost_outer, coll_errors)
+    !$omp parallel private(acc)
+    allocate(acc%w(nx, n_alpha, 0:n_windows), acc%e(nx, n_alpha, 0:n_windows), &
+        acc%c(nx, n_alpha, 0:n_windows), acc%s(0:n_windows))
+    acc%w = 0; acc%e = 0; acc%c = 0; acc%s = 0
+    acc%lost_inner = 0; acc%lost_outer = 0; acc%coll_errors = 0
+    !$omp do schedule(dynamic, 4)
     do im = 1, n_markers
-        call trace_marker(im)
+        call trace_marker(im, acc)
     end do
-    !$omp end parallel do
+    !$omp end do
+    !$omp critical (merge_accumulators)
+    hw = hw + acc%w; he = he + acc%e; hc = hc + acc%c; hs(1, 1, :) = hs(1, 1, :) + acc%s
+    lost_inner = lost_inner + acc%lost_inner; lost_outer = lost_outer + acc%lost_outer
+    coll_errors = coll_errors + acc%coll_errors
+    !$omp end critical (merge_accumulators)
+    !$omp end parallel
     call write_output(omp_get_wtime() - t_start)
 
 contains
 
-    subroutine trace_marker(imarker)
+    subroutine trace_marker(imarker, acc)
         integer, intent(in) :: imarker
+        type(acc_t), intent(inout) :: acc
         real(dp) :: x(3), vpar, vperp, w, t, r
         integer :: cell, face, istep, iwin
         logical :: initialized
         call seed_marker(imarker)
         call draw_marker(rho_min, rho_max, x, vpar, vperp, w, cell, face, initialized)
-        call deposit(x, vpar, vperp, w, 0)
+        call deposit(acc, x, vpar, vperp, w, 0)
         t = 0
         do istep = 1, n_steps
             call orbit_timestep_gorilla(x, vpar, vperp, dt, initialized, cell, face)
             if (cell == -1) then
                 r = minor_radius(x)
                 if (r < 0.5_dp*(rho_min + rho_max)) then
-                    lost_inner = lost_inner + 1
+                    acc%lost_inner = acc%lost_inner + 1
                     call draw_marker(rho_min, rho_min + buffer_width, x, vpar, vperp, w, cell, face, initialized)
                 else
-                    lost_outer = lost_outer + 1
+                    acc%lost_outer = acc%lost_outer + 1
                     call draw_marker(rho_max - buffer_width, rho_max, x, vpar, vperp, w, cell, face, initialized)
                 end if
             else
-                if (collisions) call collide(x, vpar, vperp)
-                if (diffusion) call diffuse(x, vpar, vperp, w, cell, face, initialized)
+                if (collisions) call collide(acc, x, vpar, vperp)
+                if (diffusion) call diffuse(acc, x, vpar, vperp, w, cell, face, initialized)
                 if (buffer_rate > 0) call buffer_redraw(x, vpar, vperp, w, cell, face, initialized)
             end if
             t = t + dt
             iwin = (istep - 1)/steps_per_window + 1
-            call deposit(x, vpar, vperp, w, iwin)
+            call deposit(acc, x, vpar, vperp, w, iwin)
         end do
     end subroutine trace_marker
 
-    subroutine diffuse(x, vpar, vperp, w, cell, face, initialized)
+    subroutine diffuse(acc, x, vpar, vperp, w, cell, face, initialized)
+        type(acc_t), intent(inout) :: acc
         ! Perpendicular random walk (existing mesh routine, reflecting at the mesh edges),
         ! Ito drift dD/dr along e_r, and the weight source that balances D in n0.
         real(dp), intent(inout) :: x(3), vpar, vperp, w
@@ -134,10 +154,10 @@ contains
         if (cell == -1) then
             r = minor_radius(x)
             if (r < 0.5_dp*(rho_min + rho_max)) then
-                lost_inner = lost_inner + 1
+                acc%lost_inner = acc%lost_inner + 1
                 call draw_marker(rho_min, rho_min + buffer_width, x, vpar, vperp, w, cell, face, initialized)
             else
-                lost_outer = lost_outer + 1
+                acc%lost_outer = acc%lost_outer + 1
                 call draw_marker(rho_max - buffer_width, rho_max, x, vpar, vperp, w, cell, face, initialized)
             end if
         end if
@@ -192,7 +212,8 @@ contains
         diffusion = .true.
     end subroutine load_diffusion
 
-    subroutine collide(x, vpar, vperp)
+    subroutine collide(acc, x, vpar, vperp)
+        type(acc_t), intent(inout) :: acc
         ! Full test-particle operator over dt; stost picks its own substeps.
         real(dp), intent(in) :: x(3)
         real(dp), intent(inout) :: vpar, vperp
@@ -212,7 +233,7 @@ contains
             u(3) = sqrt(12.0_dp)*(u(3) - 0.5_dp)
             call stost(efcolf, velrat, enrat, z, dtau, iswmode, ierr, tau_left, u)
             if (ierr == 1) error stop 'stost: pitch outside [-1, 1]'
-            if (ierr /= 0) coll_errors = coll_errors + 1
+            if (ierr /= 0) acc%coll_errors = acc%coll_errors + 1
             tau_left = tau_left - dtau
         end do
         vpar = v0*z(4)*z(5)
@@ -246,21 +267,22 @@ contains
         error stop 'draw_marker: no point inside the mesh'
     end subroutine draw_marker
 
-    subroutine deposit(x, vpar, vperp, w, iwin)
+    subroutine deposit(acc, x, vpar, vperp, w, iwin)
+        type(acc_t), intent(inout) :: acc
         real(dp), intent(in) :: x(3), vpar, vperp, w
         integer, intent(in) :: iwin
         real(dp) :: xr, alpha
         integer :: ix, ia
         xr = minor_radius(x) - r_s
-        hs(1, 1, iwin) = hs(1, 1, iwin) + 1
+        acc%s(iwin) = acc%s(iwin) + 1
         if (xr < x_min .or. xr >= x_max) return
         ix = min(nx, 1 + int((xr - x_min)/(x_max - x_min)*nx))
         alpha = m_mode*atan2(x(3), x(1) - R0_analytic_circ) + n_mode*x(2)
         alpha = modulo(alpha, 2*pi)
         ia = min(n_alpha, 1 + int(alpha/(2*pi)*n_alpha))
-        hw(ix, ia, iwin) = hw(ix, ia, iwin) + w
-        hc(ix, ia, iwin) = hc(ix, ia, iwin) + 1
-        he(ix, ia, iwin) = he(ix, ia, iwin) + w*0.5_dp*particle_mass*(vpar**2 + vperp**2)/ev2erg
+        acc%w(ix, ia, iwin) = acc%w(ix, ia, iwin) + w
+        acc%c(ix, ia, iwin) = acc%c(ix, ia, iwin) + 1
+        acc%e(ix, ia, iwin) = acc%e(ix, ia, iwin) + w*0.5_dp*particle_mass*(vpar**2 + vperp**2)/ev2erg
     end subroutine deposit
 
     real(dp) function minor_radius(x) result(r)
@@ -351,7 +373,7 @@ contains
         real(dp), intent(in) :: seconds
         integer :: u, iw, ix
         open(newunit=u, file='flattening_hist.dat', status='new')
-        write(u, '(a)') '# ISLAND_FLATTENING_V2: nx n_alpha n_windows steps_per_window n_markers'
+        write(u, '(a)') '# ISLAND_FLATTENING_V3: nx n_alpha n_windows steps_per_window n_markers'
         write(u, '(5i12)') nx, n_alpha, n_windows, steps_per_window, n_markers
         write(u, '(a)') '# x_min x_max r_s rho_min rho_max dt R0 wedge particle_mass particle_charge'
         write(u, '(10es26.17e3)') x_min, x_max, r_s, rho_min, rho_max, dt, R0_analytic_circ, wedge, &
