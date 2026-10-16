@@ -1,0 +1,383 @@
+! Full-f test-particle ensemble across a static magnetic island (grid_kind = 5).
+!
+! Markers of the GORILLA species (gorilla.inp ispecies) are loaded uniformly in
+! volume on the annulus [rho_min, rho_max] x one toroidal wedge, with velocities
+! from the local Maxwellian n0(r), T(r) and fixed weights w = n0(r0) [cm^-3].
+! Each step dt: guiding-centre orbit (orbit_timestep_gorilla, with the island and
+! E_r of the run inputs), then the test-particle Fokker-Planck operator (stost,
+! iswmode) against D and electron backgrounds at the local n, T. A marker that
+! leaves the mesh is re-drawn from F0 inside the buffer layer of that side.
+! Output: time-windowed sums of w and w*E over (x = r - r_s, alpha = m theta + n phi),
+! geometric theta, so the post-processing builds n(x, alpha) and T(x, alpha).
+! Each marker owns its random stream (seeded from seed and marker index), so runs
+! that differ only in the island use matched random numbers.
+program island_flattening_main
+    use, intrinsic :: iso_fortran_env, only: dp => real64, i8 => int64
+    use omp_lib, only: omp_get_wtime
+    use orbit_timestep_gorilla_mod, only: initialize_gorilla, orbit_timestep_gorilla
+    use gorilla_settings_mod, only: load_gorilla_inp
+    use tetra_grid_settings_mod, only: load_tetra_grid_inp, R0_analytic_circ, n_field_periods
+    use tetra_physics_mod, only: particle_mass, particle_charge
+    use constants, only: ev2erg, echarge, amp, ame, pi
+    use collis_ions, only: collis_init, stost
+    use anomalous_transport_displacement_mod, only: anomalous_transport_displacement, displace_by_straight_line
+    implicit none
+
+    integer :: n_markers = 1000, seed = 12345, nx = 120, n_alpha = 16, n_windows = 20
+    integer :: m_mode = 7, n_mode = -2000, iswmode = 1
+    real(dp) :: dt = 1.0e-5_dp, t_total = 1.0e-2_dp, rho_min = 52.0_dp, rho_max = 66.0_dp
+    real(dp) :: buffer_width = 1.0_dp, r_s = 58.5_dp, x_min = -6.0_dp, x_max = 6.0_dp
+    logical :: collisions = .true.
+    character(len=256) :: profile_dir = './profiles'
+    ! Anomalous diffusion (opt-in): D(r) [cm^2/s] from d_profile_file (r_eff, D), scaled by
+    ! d_scale. Adds the Ito drift dD/dr and the weight source dw/dt = -(1/r) d/dr(r D dn0/dr)
+    ! that keeps n0 stationary without the island. Markers inside a buffer layer are
+    ! re-drawn from F0 at buffer_rate [1/s].
+    character(len=256) :: d_profile_file = ''
+    real(dp) :: d_scale = 1.0_dp, buffer_rate = 0.0_dp, source_dr = 0.2_dp
+    namelist /flattening_nml/ n_markers, seed, nx, n_alpha, n_windows, m_mode, n_mode, iswmode, &
+        dt, t_total, rho_min, rho_max, buffer_width, r_s, x_min, x_max, collisions, profile_dir, &
+        d_profile_file, d_scale, buffer_rate, source_dr
+
+    real(dp), allocatable :: pr(:), pn(:), pte(:), pti(:), dr_(:), dd(:)
+    logical :: diffusion = .false.
+    integer :: nd
+    real(dp), allocatable :: hw(:,:,:), he(:,:,:), hc(:,:,:), hs(:,:,:)
+    integer :: np_prof, ipert, iu, im, n_steps, steps_per_window
+    integer(i8) :: lost_inner, lost_outer, coll_errors
+    real(dp) :: t_start, t_mesh, wedge
+
+    open(newunit=iu, file='flattening.inp', status='old', action='read')
+    read(iu, nml=flattening_nml)
+    close(iu)
+    open(newunit=iu, file='field_divB0.inp', status='old', action='read')
+    read(iu, *) ipert
+    close(iu)
+    call load_profiles()
+    if (len_trim(d_profile_file) > 0) call load_diffusion()
+
+    t_start = omp_get_wtime()
+    call load_tetra_grid_inp()
+    call load_gorilla_inp()
+    call initialize_gorilla(ipert_in=ipert)
+    t_mesh = omp_get_wtime() - t_start
+    wedge = 2*pi/n_field_periods
+    if (rho_min < pr(1) .or. rho_max > pr(np_prof)) error stop 'annulus outside profile range'
+
+    n_steps = nint(t_total/dt)
+    steps_per_window = max(1, n_steps/n_windows)
+    n_windows = (n_steps + steps_per_window - 1)/steps_per_window
+    allocate(hw(nx, n_alpha, 0:n_windows), he(nx, n_alpha, 0:n_windows), hc(nx, n_alpha, 0:n_windows))
+    allocate(hs(1, 1, 0:n_windows))
+    hw = 0; he = 0; hc = 0; hs = 0
+    lost_inner = 0; lost_outer = 0; coll_errors = 0
+
+    t_start = omp_get_wtime()
+    !$omp parallel do schedule(dynamic, 4) reduction(+:hw, he, hc, hs, lost_inner, lost_outer, coll_errors)
+    do im = 1, n_markers
+        call trace_marker(im)
+    end do
+    !$omp end parallel do
+    call write_output(omp_get_wtime() - t_start)
+
+contains
+
+    subroutine trace_marker(imarker)
+        integer, intent(in) :: imarker
+        real(dp) :: x(3), vpar, vperp, w, t, r
+        integer :: cell, face, istep, iwin
+        logical :: initialized
+        call seed_marker(imarker)
+        call draw_marker(rho_min, rho_max, x, vpar, vperp, w, cell, face, initialized)
+        call deposit(x, vpar, vperp, w, 0)
+        t = 0
+        do istep = 1, n_steps
+            call orbit_timestep_gorilla(x, vpar, vperp, dt, initialized, cell, face)
+            if (cell == -1) then
+                r = minor_radius(x)
+                if (r < 0.5_dp*(rho_min + rho_max)) then
+                    lost_inner = lost_inner + 1
+                    call draw_marker(rho_min, rho_min + buffer_width, x, vpar, vperp, w, cell, face, initialized)
+                else
+                    lost_outer = lost_outer + 1
+                    call draw_marker(rho_max - buffer_width, rho_max, x, vpar, vperp, w, cell, face, initialized)
+                end if
+            else
+                if (collisions) call collide(x, vpar, vperp)
+                if (diffusion) call diffuse(x, vpar, vperp, w, cell, face, initialized)
+                if (buffer_rate > 0) call buffer_redraw(x, vpar, vperp, w, cell, face, initialized)
+            end if
+            t = t + dt
+            iwin = (istep - 1)/steps_per_window + 1
+            call deposit(x, vpar, vperp, w, iwin)
+        end do
+    end subroutine trace_marker
+
+    subroutine diffuse(x, vpar, vperp, w, cell, face, initialized)
+        ! Perpendicular random walk (existing mesh routine, reflecting at the mesh edges),
+        ! Ito drift dD/dr along e_r, and the weight source that balances D in n0.
+        real(dp), intent(inout) :: x(3), vpar, vperp, w
+        integer, intent(inout) :: cell, face
+        logical, intent(inout) :: initialized
+        real(dp) :: r, dloc, ddr, e_r(3)
+        r = minor_radius(x)
+        dloc = d_scale*interp_d(r)
+        ddr = d_scale*(interp_d(r + 0.5_dp*source_dr) - interp_d(r - 0.5_dp*source_dr))/source_dr
+        w = w + dt*source(r)
+        call anomalous_transport_displacement(x, cell, face, dt, vpar, vperp, d_local=dloc, &
+            rho_bounds=[rho_min, rho_max], recover_lost=.false.)
+        if (cell /= -1) then
+            r = minor_radius(x)
+            e_r = [(x(1) - R0_analytic_circ)/r, 0.0_dp, x(3)/r]
+            call displace_by_straight_line(x, cell, face, ddr*dt*e_r, vpar, vperp)
+        end if
+        if (cell == -1) then
+            r = minor_radius(x)
+            if (r < 0.5_dp*(rho_min + rho_max)) then
+                lost_inner = lost_inner + 1
+                call draw_marker(rho_min, rho_min + buffer_width, x, vpar, vperp, w, cell, face, initialized)
+            else
+                lost_outer = lost_outer + 1
+                call draw_marker(rho_max - buffer_width, rho_max, x, vpar, vperp, w, cell, face, initialized)
+            end if
+        end if
+    end subroutine diffuse
+
+    real(dp) function source(r) result(s)
+        ! -(1/r) d/dr (r D dn0/dr), central differences over source_dr.
+        real(dp), intent(in) :: r
+        real(dp) :: h, fp, fm
+        h = 0.5_dp*source_dr
+        fp = (r + h)*d_scale*interp_d(r + h)*(interp(pn, r + 2*h) - interp(pn, r))/(2*h)
+        fm = (r - h)*d_scale*interp_d(r - h)*(interp(pn, r) - interp(pn, r - 2*h))/(2*h)
+        s = -(fp - fm)/(2*h)/r
+    end function source
+
+    subroutine buffer_redraw(x, vpar, vperp, w, cell, face, initialized)
+        real(dp), intent(inout) :: x(3), vpar, vperp, w
+        integer, intent(inout) :: cell, face
+        logical, intent(inout) :: initialized
+        real(dp) :: r, u
+        r = minor_radius(x)
+        if (r > rho_min + buffer_width .and. r < rho_max - buffer_width) return
+        call random_number(u)
+        if (u > 1 - exp(-buffer_rate*dt)) return
+        if (r < 0.5_dp*(rho_min + rho_max)) then
+            call draw_marker(rho_min, rho_min + buffer_width, x, vpar, vperp, w, cell, face, initialized)
+        else
+            call draw_marker(rho_max - buffer_width, rho_max, x, vpar, vperp, w, cell, face, initialized)
+        end if
+    end subroutine buffer_redraw
+
+    real(dp) function interp_d(r) result(v)
+        real(dp), intent(in) :: r
+        integer :: lo, hi, mid
+        lo = 1; hi = nd
+        do while (hi - lo > 1)
+            mid = (lo + hi)/2
+            if (dr_(mid) > r) then
+                hi = mid
+            else
+                lo = mid
+            end if
+        end do
+        v = dd(lo) + (dd(hi) - dd(lo))*(r - dr_(lo))/(dr_(hi) - dr_(lo))
+    end function interp_d
+
+    subroutine load_diffusion()
+        real(dp), allocatable :: a(:,:)
+        call read_two(trim(d_profile_file), a)
+        dr_ = a(:, 1); dd = a(:, 2); nd = size(dr_)
+        if (rho_min - source_dr < dr_(1) .or. rho_max + source_dr > dr_(nd)) error stop 'D profile range'
+        diffusion = .true.
+    end subroutine load_diffusion
+
+    subroutine collide(x, vpar, vperp)
+        ! Full test-particle operator over dt; stost picks its own substeps.
+        real(dp), intent(in) :: x(3)
+        real(dp), intent(inout) :: vpar, vperp
+        real(dp) :: r, dens, te, ti, e0, v0, z(5), tau_left, dtau, u(3)
+        real(dp) :: efcolf(2), velrat(2), enrat(2)
+        integer :: ierr
+        r = minor_radius(x)
+        call background(r, dens, te, ti)
+        e0 = 0.5_dp*particle_mass*(vpar**2 + vperp**2)/ev2erg
+        call collis_init(particle_mass, particle_charge/echarge, [2*amp, ame], [1.0_dp, -1.0_dp], &
+            [dens, dens], [ti, te], e0, v0, efcolf, velrat, enrat)
+        z = [x(1), x(2), x(3), 1.0_dp, vpar/sqrt(vpar**2 + vperp**2)]
+        tau_left = dt*v0
+        do while (tau_left > 0)
+            call random_number(u)
+            u(1) = sign(1.0_dp, u(1) - 0.5_dp)
+            u(3) = sqrt(12.0_dp)*(u(3) - 0.5_dp)
+            call stost(efcolf, velrat, enrat, z, dtau, iswmode, ierr, tau_left, u)
+            if (ierr == 1) error stop 'stost: pitch outside [-1, 1]'
+            if (ierr /= 0) coll_errors = coll_errors + 1
+            tau_left = tau_left - dtau
+        end do
+        vpar = v0*z(4)*z(5)
+        vperp = v0*z(4)*sqrt(max(0.0_dp, 1 - z(5)**2))
+    end subroutine collide
+
+    subroutine draw_marker(r_lo, r_hi, x, vpar, vperp, w, cell, face, initialized)
+        ! Uniform in volume on [r_lo, r_hi] x wedge, local Maxwellian, w = n0(r).
+        real(dp), intent(in) :: r_lo, r_hi
+        real(dp), intent(out) :: x(3), vpar, vperp, w
+        integer, intent(out) :: cell, face
+        logical, intent(out) :: initialized
+        real(dp) :: u(3), r, theta, dens, te, ti, ts, sig, g(3)
+        integer :: k
+        do k = 1, 100
+            call random_number(u)
+            r = sqrt(r_lo**2 + u(1)*(r_hi**2 - r_lo**2))
+            theta = 2*pi*u(2)
+            x = [R0_analytic_circ + r*cos(theta), wedge*u(3), r*sin(theta)]
+            call background(r, dens, te, ti)
+            ts = merge(te, ti, particle_charge < 0)
+            sig = sqrt(ts*ev2erg/particle_mass)
+            call gauss3(g)
+            vpar = sig*g(1)
+            vperp = sig*sqrt(g(2)**2 + g(3)**2)
+            w = dens
+            initialized = .false.; cell = 0; face = 0
+            call orbit_timestep_gorilla(x, vpar, vperp, 0.0_dp, initialized, cell, face)
+            if (cell /= -1) return
+        end do
+        error stop 'draw_marker: no point inside the mesh'
+    end subroutine draw_marker
+
+    subroutine deposit(x, vpar, vperp, w, iwin)
+        real(dp), intent(in) :: x(3), vpar, vperp, w
+        integer, intent(in) :: iwin
+        real(dp) :: xr, alpha
+        integer :: ix, ia
+        xr = minor_radius(x) - r_s
+        hs(1, 1, iwin) = hs(1, 1, iwin) + 1
+        if (xr < x_min .or. xr >= x_max) return
+        ix = min(nx, 1 + int((xr - x_min)/(x_max - x_min)*nx))
+        alpha = m_mode*atan2(x(3), x(1) - R0_analytic_circ) + n_mode*x(2)
+        alpha = modulo(alpha, 2*pi)
+        ia = min(n_alpha, 1 + int(alpha/(2*pi)*n_alpha))
+        hw(ix, ia, iwin) = hw(ix, ia, iwin) + w
+        hc(ix, ia, iwin) = hc(ix, ia, iwin) + 1
+        he(ix, ia, iwin) = he(ix, ia, iwin) + w*0.5_dp*particle_mass*(vpar**2 + vperp**2)/ev2erg
+    end subroutine deposit
+
+    real(dp) function minor_radius(x) result(r)
+        real(dp), intent(in) :: x(3)
+        r = sqrt((x(1) - R0_analytic_circ)**2 + x(3)**2)
+    end function minor_radius
+
+    subroutine background(r, dens, te, ti)
+        real(dp), intent(in) :: r
+        real(dp), intent(out) :: dens, te, ti
+        dens = interp(pn, r); te = interp(pte, r); ti = interp(pti, r)
+    end subroutine background
+
+    real(dp) function interp(y, r) result(v)
+        real(dp), intent(in) :: y(:), r
+        integer :: lo, hi, mid
+        lo = 1; hi = np_prof
+        do while (hi - lo > 1)
+            mid = (lo + hi)/2
+            if (pr(mid) > r) then
+                hi = mid
+            else
+                lo = mid
+            end if
+        end do
+        v = y(lo) + (y(hi) - y(lo))*(r - pr(lo))/(pr(hi) - pr(lo))
+    end function interp
+
+    subroutine gauss3(g)
+        real(dp), intent(out) :: g(3)
+        real(dp) :: u(4)
+        call random_number(u)
+        u(1) = max(u(1), tiny(1.0_dp)); u(3) = max(u(3), tiny(1.0_dp))
+        g(1) = sqrt(-2*log(u(1)))*cos(2*pi*u(2))
+        g(2) = sqrt(-2*log(u(1)))*sin(2*pi*u(2))
+        g(3) = sqrt(-2*log(u(3)))*cos(2*pi*u(4))
+    end subroutine gauss3
+
+    subroutine seed_marker(imarker)
+        ! Thread-local gfortran PRNG; state set from (seed, marker) by a Park-Miller chain.
+        integer, intent(in) :: imarker
+        integer :: n, k
+        integer, allocatable :: s(:)
+        integer(i8) :: state
+        call random_seed(size=n)
+        allocate(s(n))
+        state = modulo(int(seed, i8)*1000003_i8 + int(imarker, i8), 2147483646_i8) + 1
+        do k = 1, n
+            state = modulo(state*48271_i8, 2147483647_i8)
+            s(k) = int(state)
+        end do
+        call random_seed(put=s)
+    end subroutine seed_marker
+
+    subroutine load_profiles()
+        real(dp), allocatable :: a(:,:)
+        call read_two(trim(profile_dir)//'/n.dat', a); pr = a(:, 1); pn = a(:, 2)
+        call read_two(trim(profile_dir)//'/Te.dat', a)
+        if (any(abs(a(:, 1) - pr) > 1e-9_dp)) error stop 'Te grid differs from n grid'
+        pte = a(:, 2)
+        call read_two(trim(profile_dir)//'/Ti.dat', a)
+        if (any(abs(a(:, 1) - pr) > 1e-9_dp)) error stop 'Ti grid differs from n grid'
+        pti = a(:, 2)
+        np_prof = size(pr)
+    end subroutine load_profiles
+
+    subroutine read_two(path, a)
+        character(*), intent(in) :: path
+        real(dp), allocatable, intent(out) :: a(:,:)
+        integer :: u, ios, n, k
+        real(dp) :: row(2)
+        open(newunit=u, file=path, status='old', action='read')
+        n = 0
+        do
+            read(u, *, iostat=ios) row
+            if (ios /= 0) exit
+            n = n + 1
+        end do
+        rewind(u)
+        allocate(a(n, 2))
+        do k = 1, n
+            read(u, *) a(k, :)
+        end do
+        close(u)
+    end subroutine read_two
+
+    subroutine write_output(seconds)
+        real(dp), intent(in) :: seconds
+        integer :: u, iw, ix
+        open(newunit=u, file='flattening_hist.dat', status='new')
+        write(u, '(a)') '# ISLAND_FLATTENING_V2: nx n_alpha n_windows steps_per_window n_markers'
+        write(u, '(5i12)') nx, n_alpha, n_windows, steps_per_window, n_markers
+        write(u, '(a)') '# x_min x_max r_s rho_min rho_max dt R0 wedge particle_mass particle_charge'
+        write(u, '(10es26.17e3)') x_min, x_max, r_s, rho_min, rho_max, dt, R0_analytic_circ, wedge, &
+            particle_mass, particle_charge
+        write(u, '(a)') '# per window (0 = loading): samples; then nx rows each of n_alpha sum(w), sum(w*E[eV]), marker count'
+        do iw = 0, n_windows
+            write(u, '(es26.17e3)') hs(1, 1, iw)
+            do ix = 1, nx
+                write(u, '(*(es26.17e3))') hw(ix, :, iw)
+            end do
+            do ix = 1, nx
+                write(u, '(*(es26.17e3))') he(ix, :, iw)
+            end do
+            do ix = 1, nx
+                write(u, '(*(es26.17e3))') hc(ix, :, iw)
+            end do
+        end do
+        close(u)
+        open(newunit=u, file='flattening_summary.dat', status='new')
+        write(u, '(a,i0)') 'ipert ', ipert
+        write(u, '(a,i0)') 'lost_inner ', lost_inner
+        write(u, '(a,i0)') 'lost_outer ', lost_outer
+        write(u, '(a,i0)') 'collision_step_flags ', coll_errors
+        write(u, '(a,es24.16)') 'mesh_seconds ', t_mesh
+        write(u, '(a,es24.16)') 'trace_seconds ', seconds
+        close(u)
+    end subroutine write_output
+
+end program island_flattening_main
