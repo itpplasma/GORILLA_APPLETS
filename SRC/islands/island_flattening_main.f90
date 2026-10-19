@@ -35,20 +35,27 @@ program island_flattening_main
     ! re-drawn from F0 at buffer_rate [1/s].
     character(len=256) :: d_profile_file = ''
     real(dp) :: d_scale = 1.0_dp, buffer_rate = 0.0_dp, source_dr = 0.2_dp
+    ! delta-f along the exact (island) orbits (opt-in): markers loaded like F0 (density
+    ! proportional to n0(r)), delta-weights start at 0 and change only during the orbit
+    ! step by -n_bar * Delta ln F0, F0 = n0(r) M(E; T(r)). Collisions and diffusion leave
+    ! F0 stationary and do not change the weights; markers are treated as distributed
+    ! like F0 (error O(delta f/F0)). n_bar = N_phys/V_load, so the raw estimator applies.
+    logical :: deltaf = .false.
     namelist /flattening_nml/ n_markers, seed, nx, n_alpha, n_windows, m_mode, n_mode, iswmode, &
         dt, t_total, rho_min, rho_max, buffer_width, r_s, x_min, x_max, collisions, profile_dir, &
-        d_profile_file, d_scale, buffer_rate, source_dr
+        d_profile_file, d_scale, buffer_rate, source_dr, deltaf
 
     real(dp), allocatable :: pr(:), pn(:), pte(:), pti(:), dr_(:), dd(:)
     logical :: diffusion = .false.
+    real(dp) :: n_bar = 0, n0_max = 0
     integer :: nd
-    real(dp), allocatable :: hw(:,:,:), he(:,:,:), hc(:,:,:), hs(:,:,:)
+    real(dp), allocatable :: hw(:,:,:), he(:,:,:), hc(:,:,:), hj(:,:,:), hs(:,:,:)
     integer :: np_prof, ipert, iu, im, n_steps, steps_per_window
     integer(i8) :: lost_inner, lost_outer, coll_errors
     ! Per-thread accumulators. Internal procedures must not update the host arrays
     ! directly: host-associated variables are not privatized by an OpenMP reduction.
     type :: acc_t
-        real(dp), allocatable :: w(:,:,:), e(:,:,:), c(:,:,:), s(:)
+        real(dp), allocatable :: w(:,:,:), e(:,:,:), c(:,:,:), j(:,:,:), s(:)
         integer(i8) :: lost_inner = 0, lost_outer = 0, coll_errors = 0
     end type acc_t
     type(acc_t) :: acc
@@ -70,20 +77,21 @@ program island_flattening_main
     t_mesh = omp_get_wtime() - t_start
     wedge = 2*pi/n_field_periods
     if (rho_min < pr(1) .or. rho_max > pr(np_prof)) error stop 'annulus outside profile range'
+    if (deltaf) call init_deltaf()
 
     n_steps = nint(t_total/dt)
     steps_per_window = max(1, n_steps/n_windows)
     n_windows = (n_steps + steps_per_window - 1)/steps_per_window
     allocate(hw(nx, n_alpha, 0:n_windows), he(nx, n_alpha, 0:n_windows), hc(nx, n_alpha, 0:n_windows))
-    allocate(hs(1, 1, 0:n_windows))
-    hw = 0; he = 0; hc = 0; hs = 0
+    allocate(hj(nx, n_alpha, 0:n_windows), hs(1, 1, 0:n_windows))
+    hw = 0; he = 0; hc = 0; hj = 0; hs = 0
     lost_inner = 0; lost_outer = 0; coll_errors = 0
 
     t_start = omp_get_wtime()
     !$omp parallel private(acc)
     allocate(acc%w(nx, n_alpha, 0:n_windows), acc%e(nx, n_alpha, 0:n_windows), &
-        acc%c(nx, n_alpha, 0:n_windows), acc%s(0:n_windows))
-    acc%w = 0; acc%e = 0; acc%c = 0; acc%s = 0
+        acc%c(nx, n_alpha, 0:n_windows), acc%j(nx, n_alpha, 0:n_windows), acc%s(0:n_windows))
+    acc%w = 0; acc%e = 0; acc%c = 0; acc%j = 0; acc%s = 0
     acc%lost_inner = 0; acc%lost_outer = 0; acc%coll_errors = 0
     !$omp do schedule(dynamic, 4)
     do im = 1, n_markers
@@ -91,7 +99,7 @@ program island_flattening_main
     end do
     !$omp end do
     !$omp critical (merge_accumulators)
-    hw = hw + acc%w; he = he + acc%e; hc = hc + acc%c; hs(1, 1, :) = hs(1, 1, :) + acc%s
+    hw = hw + acc%w; he = he + acc%e; hc = hc + acc%c; hj = hj + acc%j; hs(1, 1, :) = hs(1, 1, :) + acc%s
     lost_inner = lost_inner + acc%lost_inner; lost_outer = lost_outer + acc%lost_outer
     coll_errors = coll_errors + acc%coll_errors
     !$omp end critical (merge_accumulators)
@@ -103,15 +111,20 @@ contains
     subroutine trace_marker(imarker, acc)
         integer, intent(in) :: imarker
         type(acc_t), intent(inout) :: acc
-        real(dp) :: x(3), vpar, vperp, w, t, r
+        real(dp) :: x(3), vpar, vperp, w, t, r, lnf_before
         integer :: cell, face, istep, iwin
         logical :: initialized
-        call seed_marker(imarker)
+        call seed_marker(imarker, 0)
         call draw_marker(rho_min, rho_max, x, vpar, vperp, w, cell, face, initialized)
         call deposit(acc, x, vpar, vperp, w, 0)
         t = 0
         do istep = 1, n_steps
+            ! Re-seed from (seed, marker, step): runs that differ only in the island draw
+            ! identical collision/diffusion/buffer random numbers at every step (pairing).
+            call seed_marker(imarker, istep)
+            if (deltaf) lnf_before = ln_f0(x, vpar, vperp)
             call orbit_timestep_gorilla(x, vpar, vperp, dt, initialized, cell, face)
+            if (deltaf .and. cell /= -1) w = w - n_bar*(ln_f0(x, vpar, vperp) - lnf_before)
             if (cell == -1) then
                 r = minor_radius(x)
                 if (r < 0.5_dp*(rho_min + rho_max)) then
@@ -143,7 +156,7 @@ contains
         r = minor_radius(x)
         dloc = d_scale*interp_d(r)
         ddr = d_scale*(interp_d(r + 0.5_dp*source_dr) - interp_d(r - 0.5_dp*source_dr))/source_dr
-        w = w + dt*source(r)
+        if (.not. deltaf) w = w + dt*source(r)
         call anomalous_transport_displacement(x, cell, face, dt, vpar, vperp, d_local=dloc, &
             rho_bounds=[rho_min, rho_max], recover_lost=.false.)
         if (cell /= -1) then
@@ -246,11 +259,15 @@ contains
         real(dp), intent(out) :: x(3), vpar, vperp, w
         integer, intent(out) :: cell, face
         logical, intent(out) :: initialized
-        real(dp) :: u(3), r, theta, dens, te, ti, ts, sig, g(3)
+        real(dp) :: u(3), r, theta, dens, te, ti, ts, sig, g(3), ur
         integer :: k
-        do k = 1, 100
+        do k = 1, 100000
             call random_number(u)
             r = sqrt(r_lo**2 + u(1)*(r_hi**2 - r_lo**2))
+            if (deltaf) then
+                call random_number(ur)
+                if (ur*n0_max > interp(pn, r)) cycle
+            end if
             theta = 2*pi*u(2)
             x = [R0_analytic_circ + r*cos(theta), wedge*u(3), r*sin(theta)]
             call background(r, dens, te, ti)
@@ -259,7 +276,7 @@ contains
             call gauss3(g)
             vpar = sig*g(1)
             vperp = sig*sqrt(g(2)**2 + g(3)**2)
-            w = dens
+            w = merge(0.0_dp, dens, deltaf)
             initialized = .false.; cell = 0; face = 0
             call orbit_timestep_gorilla(x, vpar, vperp, 0.0_dp, initialized, cell, face)
             if (cell /= -1) return
@@ -282,8 +299,34 @@ contains
         ia = min(n_alpha, 1 + int(alpha/(2*pi)*n_alpha))
         acc%w(ix, ia, iwin) = acc%w(ix, ia, iwin) + w
         acc%c(ix, ia, iwin) = acc%c(ix, ia, iwin) + 1
+        acc%j(ix, ia, iwin) = acc%j(ix, ia, iwin) + w*vpar
         acc%e(ix, ia, iwin) = acc%e(ix, ia, iwin) + w*0.5_dp*particle_mass*(vpar**2 + vperp**2)/ev2erg
     end subroutine deposit
+
+    subroutine init_deltaf()
+        ! n_bar = int n0 dV / V_load over the annulus (cylinder limit), n0_max for rejection.
+        integer, parameter :: nq = 4000
+        integer :: k
+        real(dp) :: r, num, den
+        num = 0; den = 0; n0_max = 0
+        do k = 1, nq
+            r = rho_min + (k - 0.5_dp)*(rho_max - rho_min)/nq
+            num = num + interp(pn, r)*r; den = den + r
+            n0_max = max(n0_max, interp(pn, r))
+        end do
+        n_bar = num/den
+        n0_max = 1.0001_dp*n0_max
+    end subroutine init_deltaf
+
+    real(dp) function ln_f0(x, vpar, vperp) result(lf)
+        real(dp), intent(in) :: x(3), vpar, vperp
+        real(dp) :: r, dens, te, ti, ts, e
+        r = minor_radius(x)
+        call background(r, dens, te, ti)
+        ts = merge(te, ti, particle_charge < 0)
+        e = 0.5_dp*particle_mass*(vpar**2 + vperp**2)/ev2erg
+        lf = log(dens) - 1.5_dp*log(ts) - e/ts
+    end function ln_f0
 
     real(dp) function minor_radius(x) result(r)
         real(dp), intent(in) :: x(3)
@@ -321,15 +364,18 @@ contains
         g(3) = sqrt(-2*log(u(3)))*cos(2*pi*u(4))
     end subroutine gauss3
 
-    subroutine seed_marker(imarker)
-        ! Thread-local gfortran PRNG; state set from (seed, marker) by a Park-Miller chain.
-        integer, intent(in) :: imarker
+    subroutine seed_marker(imarker, istep)
+        ! Thread-local gfortran PRNG; state set from (seed, marker, step) by a Park-Miller
+        ! chain. marker*100003 + step is unique for step < 100003 (and markers < 21474).
+        integer, intent(in) :: imarker, istep
         integer :: n, k
         integer, allocatable :: s(:)
         integer(i8) :: state
         call random_seed(size=n)
         allocate(s(n))
-        state = modulo(int(seed, i8)*1000003_i8 + int(imarker, i8), 2147483646_i8) + 1
+        if (istep >= 100003 .or. imarker >= 21474) error stop 'seed_marker: index exceeds the unique range'
+        state = modulo(int(seed, i8)*1000003_i8 + int(imarker, i8)*100003_i8 + int(istep, i8), &
+            2147483646_i8) + 1
         do k = 1, n
             state = modulo(state*48271_i8, 2147483647_i8)
             s(k) = int(state)
@@ -373,12 +419,12 @@ contains
         real(dp), intent(in) :: seconds
         integer :: u, iw, ix
         open(newunit=u, file='flattening_hist.dat', status='new')
-        write(u, '(a)') '# ISLAND_FLATTENING_V3: nx n_alpha n_windows steps_per_window n_markers'
+        write(u, '(a)') '# ISLAND_FLATTENING_V4 (deltaf=' // merge('T', 'F', deltaf) // '): nx n_alpha n_windows steps_per_window n_markers'
         write(u, '(5i12)') nx, n_alpha, n_windows, steps_per_window, n_markers
         write(u, '(a)') '# x_min x_max r_s rho_min rho_max dt R0 wedge particle_mass particle_charge'
         write(u, '(10es26.17e3)') x_min, x_max, r_s, rho_min, rho_max, dt, R0_analytic_circ, wedge, &
             particle_mass, particle_charge
-        write(u, '(a)') '# per window (0 = loading): samples; then nx rows each of n_alpha sum(w), sum(w*E[eV]), marker count'
+        write(u, '(a)') '# per window (0 = loading): samples; then nx rows each of n_alpha sum(w), sum(w*E[eV]), marker count, sum(w*v_par[cm/s])'
         do iw = 0, n_windows
             write(u, '(es26.17e3)') hs(1, 1, iw)
             do ix = 1, nx
@@ -389,6 +435,9 @@ contains
             end do
             do ix = 1, nx
                 write(u, '(*(es26.17e3))') hc(ix, :, iw)
+            end do
+            do ix = 1, nx
+                write(u, '(*(es26.17e3))') hj(ix, :, iw)
             end do
         end do
         close(u)
