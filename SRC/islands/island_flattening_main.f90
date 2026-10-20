@@ -41,13 +41,27 @@ program island_flattening_main
     ! F0 stationary and do not change the weights; markers are treated as distributed
     ! like F0 (error O(delta f/F0)). n_bar = N_phys/V_load, so the raw estimator applies.
     logical :: deltaf = .false.
+    ! Potential columns (opt-in, needs deltaf): KIM background file (GK_BACKGROUND_V1). For
+    ! each KIM radial Fourier mode p and unit amplitude Phi_p in {1, i}, a weight channel
+    ! driven by the radial E x B velocity of the REAL field Re[Phi_p e^{i(k_p r + alpha_G)}],
+    ! rdot = Re[-i c k_s Phi_p/B e^{i(...)}] (KIM's source convention), alpha_G = -(m theta + n phi):
+    ! d(dw_c)/dt = -n_bar (A1 + A2 E/T) rdot_c, with KIM's A1, A2, T, k_s, B at the marker radius.
+    ! Adiabatic charge is added in post-processing. Binary output flattening_phi.bin.
+    character(len=256) :: kim_background_file = ''
     namelist /flattening_nml/ n_markers, seed, nx, n_alpha, n_windows, m_mode, n_mode, iswmode, &
         dt, t_total, rho_min, rho_max, buffer_width, r_s, x_min, x_max, collisions, profile_dir, &
-        d_profile_file, d_scale, buffer_rate, source_dr, deltaf
+        d_profile_file, d_scale, buffer_rate, source_dr, deltaf, kim_background_file
 
     real(dp), allocatable :: pr(:), pn(:), pte(:), pti(:), dr_(:), dd(:)
     logical :: diffusion = .false.
     real(dp) :: n_bar = 0, n0_max = 0
+    logical :: phi_columns = .false.
+    integer :: kim_M = 0, kim_N = 0, nc = 0
+    real(dp) :: kim_L = 0
+    real(dp), allocatable :: kbg(:,:), kwave(:)
+    real(dp), allocatable :: hpw(:,:,:,:), hpj(:,:,:,:)
+    integer, save :: n_redraw = 0
+    !$omp threadprivate(n_redraw)
     integer :: nd
     real(dp), allocatable :: hw(:,:,:), he(:,:,:), hc(:,:,:), hj(:,:,:), hs(:,:,:)
     integer :: np_prof, ipert, iu, im, n_steps, steps_per_window
@@ -56,6 +70,7 @@ program island_flattening_main
     ! directly: host-associated variables are not privatized by an OpenMP reduction.
     type :: acc_t
         real(dp), allocatable :: w(:,:,:), e(:,:,:), c(:,:,:), j(:,:,:), s(:)
+        real(dp), allocatable :: pw(:,:,:,:), pj(:,:,:,:)
         integer(i8) :: lost_inner = 0, lost_outer = 0, coll_errors = 0
     end type acc_t
     type(acc_t) :: acc
@@ -78,6 +93,10 @@ program island_flattening_main
     wedge = 2*pi/n_field_periods
     if (rho_min < pr(1) .or. rho_max > pr(np_prof)) error stop 'annulus outside profile range'
     if (deltaf) call init_deltaf()
+    if (len_trim(kim_background_file) > 0) then
+        if (.not. deltaf) error stop 'potential columns need deltaf'
+        call load_kim_background()
+    end if
 
     n_steps = nint(t_total/dt)
     steps_per_window = max(1, n_steps/n_windows)
@@ -85,6 +104,9 @@ program island_flattening_main
     allocate(hw(nx, n_alpha, 0:n_windows), he(nx, n_alpha, 0:n_windows), hc(nx, n_alpha, 0:n_windows))
     allocate(hj(nx, n_alpha, 0:n_windows), hs(1, 1, 0:n_windows))
     hw = 0; he = 0; hc = 0; hj = 0; hs = 0
+    if (phi_columns) then
+        allocate(hpw(nx, n_alpha, nc, 0:n_windows), hpj(nx, n_alpha, nc, 0:n_windows)); hpw = 0; hpj = 0
+    end if
     lost_inner = 0; lost_outer = 0; coll_errors = 0
 
     t_start = omp_get_wtime()
@@ -92,6 +114,9 @@ program island_flattening_main
     allocate(acc%w(nx, n_alpha, 0:n_windows), acc%e(nx, n_alpha, 0:n_windows), &
         acc%c(nx, n_alpha, 0:n_windows), acc%j(nx, n_alpha, 0:n_windows), acc%s(0:n_windows))
     acc%w = 0; acc%e = 0; acc%c = 0; acc%j = 0; acc%s = 0
+    if (phi_columns) then
+        allocate(acc%pw(nx, n_alpha, nc, 0:n_windows), acc%pj(nx, n_alpha, nc, 0:n_windows)); acc%pw = 0; acc%pj = 0
+    end if
     acc%lost_inner = 0; acc%lost_outer = 0; acc%coll_errors = 0
     !$omp do schedule(dynamic, 4)
     do im = 1, n_markers
@@ -100,11 +125,15 @@ program island_flattening_main
     !$omp end do
     !$omp critical (merge_accumulators)
     hw = hw + acc%w; he = he + acc%e; hc = hc + acc%c; hj = hj + acc%j; hs(1, 1, :) = hs(1, 1, :) + acc%s
+    if (phi_columns) then
+        hpw = hpw + acc%pw; hpj = hpj + acc%pj
+    end if
     lost_inner = lost_inner + acc%lost_inner; lost_outer = lost_outer + acc%lost_outer
     coll_errors = coll_errors + acc%coll_errors
     !$omp end critical (merge_accumulators)
     !$omp end parallel
     call write_output(omp_get_wtime() - t_start)
+    if (phi_columns) call write_phi_output()
 
 contains
 
@@ -112,19 +141,30 @@ contains
         integer, intent(in) :: imarker
         type(acc_t), intent(inout) :: acc
         real(dp) :: x(3), vpar, vperp, w, t, r, lnf_before
-        integer :: cell, face, istep, iwin
+        integer :: cell, face, istep, iwin, nr0
+        real(dp), allocatable :: wp(:), src_b(:), src_a(:)
         logical :: initialized
         call seed_marker(imarker, 0)
         call draw_marker(rho_min, rho_max, x, vpar, vperp, w, cell, face, initialized)
+        if (phi_columns) then
+            allocate(wp(nc), src_b(nc), src_a(nc)); wp = 0
+        end if
         call deposit(acc, x, vpar, vperp, w, 0)
+        if (phi_columns) call deposit_phi(acc, x, vpar, wp, 0)
         t = 0
         do istep = 1, n_steps
             ! Re-seed from (seed, marker, step): runs that differ only in the island draw
             ! identical collision/diffusion/buffer random numbers at every step (pairing).
             call seed_marker(imarker, istep)
             if (deltaf) lnf_before = ln_f0(x, vpar, vperp)
+            if (phi_columns) call phi_sources(x, vpar, vperp, src_b)
+            nr0 = n_redraw
             call orbit_timestep_gorilla(x, vpar, vperp, dt, initialized, cell, face)
             if (deltaf .and. cell /= -1) w = w - n_bar*(ln_f0(x, vpar, vperp) - lnf_before)
+            if (phi_columns .and. cell /= -1) then
+                call phi_sources(x, vpar, vperp, src_a)
+                wp = wp - n_bar*dt*0.5_dp*(src_b + src_a)
+            end if
             if (cell == -1) then
                 r = minor_radius(x)
                 if (r < 0.5_dp*(rho_min + rho_max)) then
@@ -141,7 +181,9 @@ contains
             end if
             t = t + dt
             iwin = (istep - 1)/steps_per_window + 1
+            if (phi_columns .and. (n_redraw /= nr0 .or. cell == -1)) wp = 0
             call deposit(acc, x, vpar, vperp, w, iwin)
+            if (phi_columns) call deposit_phi(acc, x, vpar, wp, iwin)
         end do
     end subroutine trace_marker
 
@@ -279,7 +321,10 @@ contains
             w = merge(0.0_dp, dens, deltaf)
             initialized = .false.; cell = 0; face = 0
             call orbit_timestep_gorilla(x, vpar, vperp, 0.0_dp, initialized, cell, face)
-            if (cell /= -1) return
+            if (cell /= -1) then
+                n_redraw = n_redraw + 1
+                return
+            end if
         end do
         error stop 'draw_marker: no point inside the mesh'
     end subroutine draw_marker
@@ -327,6 +372,89 @@ contains
         e = 0.5_dp*particle_mass*(vpar**2 + vperp**2)/ev2erg
         lf = log(dens) - 1.5_dp*log(ts) - e/ts
     end function ln_f0
+
+    subroutine load_kim_background()
+        integer :: u, mm, nn, j
+        character(len=64) :: header
+        real(dp) :: rm_k, cl
+        open(newunit=u, file=trim(kim_background_file), status='old', action='read')
+        read(u, '(a)') header
+        if (trim(header) /= 'GK_BACKGROUND_V1') error stop 'kim_background_file: wrong format'
+        read(u, *) kim_M, kim_N
+        read(u, *) kim_L, rm_k, cl
+        allocate(kbg(kim_N, 13))
+        do j = 1, kim_N
+            read(u, *) kbg(j, :)
+        end do
+        close(u)
+        nc = 2*(2*kim_M + 1)
+        allocate(kwave(2*kim_M + 1))
+        kwave = 2*pi*real([(j - kim_M - 1, j = 1, 2*kim_M + 1)], dp)/kim_L
+        phi_columns = .true.
+        print *, 'potential columns: M=', kim_M, ' N=', kim_N, ' L=', kim_L, ' channels=', nc
+        if (.false.) print *, mm, nn
+    end subroutine load_kim_background
+
+    subroutine kim_sample(r, bg)
+        ! Periodic linear interpolation of the KIM background (as in the orbit provider).
+        real(dp), intent(in) :: r
+        real(dp), intent(out) :: bg(13)
+        real(dp) :: idx, f
+        integer :: lo, hi
+        idx = modulo(r - kbg(1, 1), kim_L)*kim_N/kim_L
+        lo = floor(idx) + 1; hi = mod(lo, kim_N) + 1; f = idx - floor(idx)
+        bg = (1 - f)*kbg(lo, :) + f*kbg(hi, :)
+    end subroutine kim_sample
+
+    subroutine phi_sources(x, vpar, vperp, src)
+        ! src_c = (A1 + A2 E/T) * Re[ u_c (-i c k_s / B) e^{i(k_p r + alpha_G)} ], u_c in {1, i}.
+        real(dp), intent(in) :: x(3), vpar, vperp
+        real(dp), intent(out) :: src(:)
+        real(dp), parameter :: c_light = 29979245800.0_dp
+        complex(dp), parameter :: ii = (0.0_dp, 1.0_dp)
+        real(dp) :: r, bg(13), e_ev, fac, alpha_g
+        complex(dp) :: base, z
+        integer :: p
+        r = minor_radius(x)
+        call kim_sample(r, bg)
+        e_ev = 0.5_dp*particle_mass*(vpar**2 + vperp**2)/ev2erg
+        fac = bg(9) + bg(10)*e_ev/bg(12)
+        alpha_g = -(m_mode*atan2(x(3), x(1) - R0_analytic_circ) + n_mode*x(2))
+        base = -ii*c_light*bg(2)/bg(13)*fac
+        do p = 1, 2*kim_M + 1
+            z = base*exp(ii*(kwave(p)*r + alpha_g))
+            src(2*p - 1) = real(z, dp)
+            src(2*p) = real(ii*z, dp)
+        end do
+    end subroutine phi_sources
+
+    subroutine deposit_phi(acc, x, vpar, wp, iwin)
+        type(acc_t), intent(inout) :: acc
+        real(dp), intent(in) :: x(3), vpar, wp(:)
+        integer, intent(in) :: iwin
+        real(dp) :: xr, alpha
+        integer :: ix, ia
+        xr = minor_radius(x) - r_s
+        if (xr < x_min .or. xr >= x_max) return
+        ix = min(nx, 1 + int((xr - x_min)/(x_max - x_min)*nx))
+        alpha = modulo(m_mode*atan2(x(3), x(1) - R0_analytic_circ) + n_mode*x(2), 2*pi)
+        ia = min(n_alpha, 1 + int(alpha/(2*pi)*n_alpha))
+        acc%pw(ix, ia, :, iwin) = acc%pw(ix, ia, :, iwin) + wp
+        acc%pj(ix, ia, :, iwin) = acc%pj(ix, ia, :, iwin) + wp*vpar
+    end subroutine deposit_phi
+
+    subroutine write_phi_output()
+        ! Stream binary: int32 nx, n_alpha, n_windows, nc, kim_M; then real64 kim_L, then
+        ! hpw(nx,n_alpha,nc,0:n_windows) and hpj (Fortran order). Channel 2p-1: Phi_p = 1,
+        ! channel 2p: Phi_p = i, p = 1..2M+1 <-> k = 2 pi (p - M - 1)/L.
+        integer :: u
+        open(newunit=u, file='flattening_phi.bin', status='new', access='stream', form='unformatted')
+        write(u) int(nx, 4), int(n_alpha, 4), int(n_windows, 4), int(nc, 4), int(kim_M, 4)
+        write(u) kim_L
+        write(u) hpw
+        write(u) hpj
+        close(u)
+    end subroutine write_phi_output
 
     real(dp) function minor_radius(x) result(r)
         real(dp), intent(in) :: x(3)
