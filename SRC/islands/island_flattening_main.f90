@@ -40,7 +40,11 @@ program island_flattening_main
     ! step by -n_bar * Delta ln F0, F0 = n0(r) M(E; T(r)). Collisions and diffusion leave
     ! F0 stationary and do not change the weights; markers are treated as distributed
     ! like F0 (error O(delta f/F0)). n_bar = N_phys/V_load, so the raw estimator applies.
-    logical :: deltaf = .false.
+    ! deltaf_two_weight (opt-in): the markers evolve like f, so F0/g = n_bar - w and the
+    ! exact orbit-step update is w <- n_bar - (n_bar - w) F0_new/F0_old (Hu & Krommes).
+    ! The default first-order update -n_bar Delta ln F0 is biased by +n_bar eps^2/2,
+    ! eps = ln(f/F0).
+    logical :: deltaf = .false., deltaf_two_weight = .false.
     ! Potential columns (opt-in, needs deltaf): KIM background file (GK_BACKGROUND_V1). For
     ! each KIM radial Fourier mode p and unit amplitude Phi_p in {1, i}, a weight channel
     ! driven by the radial E x B velocity of the REAL field Re[Phi_p e^{i(k_p r + alpha_G)}],
@@ -65,7 +69,7 @@ program island_flattening_main
     namelist /flattening_nml/ n_markers, seed, nx, n_alpha, n_windows, m_mode, n_mode, iswmode, &
         dt, t_total, rho_min, rho_max, buffer_width, r_s, x_min, x_max, collisions, profile_dir, &
         d_profile_file, d_scale, buffer_rate, source_dr, deltaf, kim_background_file, phi_island_weight, &
-        ou_kim_nu, ou_maxwell, nu_scale
+        ou_kim_nu, ou_maxwell, nu_scale, deltaf_two_weight
 
     real(dp), allocatable :: pr(:), pn(:), pte(:), pti(:), dr_(:), dd(:)
     logical :: diffusion = .false.
@@ -182,7 +186,13 @@ contains
             nr0 = n_redraw
             call orbit_timestep_gorilla(x, vpar, vperp, dt, initialized, cell, face)
             w_before = w
-            if (deltaf .and. cell /= -1) w = w - n_bar*(ln_f0(x, vpar, vperp) - lnf_before)
+            if (deltaf .and. cell /= -1) then
+                if (deltaf_two_weight) then
+                    w = n_bar - (n_bar - w)*exp(ln_f0(x, vpar, vperp) - lnf_before)
+                else
+                    w = w - n_bar*(ln_f0(x, vpar, vperp) - lnf_before)
+                end if
+            end if
             if (phi_columns .and. cell /= -1) then
                 call phi_sources(x, vpar, vperp, src_a)
                 if (phi_island_weight) then
@@ -581,7 +591,7 @@ contains
         real(dp), intent(in) :: seconds
         integer :: u, iw, ix
         open(newunit=u, file='flattening_hist.dat', status='new')
-        write(u, '(a)') '# ISLAND_FLATTENING_V4 (deltaf=' // merge('T', 'F', deltaf) // '): nx n_alpha n_windows steps_per_window n_markers'
+        write(u, '(a)') '# ISLAND_FLATTENING_V4 (deltaf=' // merge('T', 'F', deltaf) // ', two_weight=' // merge('T', 'F', deltaf_two_weight) // '): nx n_alpha n_windows steps_per_window n_markers'
         write(u, '(5i12)') nx, n_alpha, n_windows, steps_per_window, n_markers
         write(u, '(a)') '# x_min x_max r_s rho_min rho_max dt R0 wedge particle_mass particle_charge'
         write(u, '(10es26.17e3)') x_min, x_max, r_s, rho_min, rho_max, dt, R0_analytic_circ, wedge, &
