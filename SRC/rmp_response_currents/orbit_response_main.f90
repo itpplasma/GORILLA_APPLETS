@@ -52,9 +52,21 @@ program gorilla_orbit_response
     integer :: diffusion_kicks=0,diffusion_reflections=0,diffusion_respawns=0
     real(dp) :: diffusion_bounds(2)
     real(dp) :: diffusion_edge_flux
+    ! gorilla-islands (opt-in): GORILLA's poloidal mode number is m_sign*mmode, so that
+    ! KIM's (m,n) with q<0 maps onto GORILLA's |q| geometry (k_parallel matched), and
+    ! ipert_island>0 puts the analytic-circular island (tetra_grid.inp) into the orbit field.
+    integer :: m_sign=1,ipert_island=0,mmode_g
+    ! real_b_source (island runs): the B_r source on the traced path is the real field
+    ! Re[Br e^{i alpha}] of the island, Br = (br_island_re, br_island_im) [G], projected with
+    ! 2 e^{-i alpha0}/Br, i.e. e^{i(alpha-alpha0)} + (Br*/Br) e^{-i(alpha+alpha0)}. Without an
+    ! island the second term averages to zero over alpha0. Phi columns remain complex.
+    logical :: real_b_source=.false.
+    real(dp) :: br_island_re=0.0_dp,br_island_im=0.0_dp
+    complex(dp) :: br_island
     namelist /orbit_response/ radial_samples,markers,batches,seed,lag_nu,nu_dt,phase_step,cylinder_only,n_respawn_max, &
         orbit_threads,marker_streams,anomalous_diffusion_coefficient,diffusion_step_cm,transport_boundary, &
-        split_count,split_stride,split_radii,comoving_reference,reference_weights
+        split_count,split_stride,split_radii,comoving_reference,reference_weights,m_sign,ipert_island, &
+        real_b_source,br_island_re,br_island_im
     real(dp) :: L,rm,clight,r0,bg0(13),qn,coef0,coef,end_t
     real(dp) :: closure_error,rcond,max_closure_error=0.0_dp,min_closure_rcond=1.0_dp
     real(dp) :: max_radial_excursion=0.0_dp,phase_error=0.0_dp,spawn_error=0.0_dp
@@ -142,7 +154,11 @@ program gorilla_orbit_response
     call load_gorilla_inp()
     call load_tetra_grid_inp()
     mesh_start=omp_get_wtime()
-    call initialize_gorilla(ipert_in=0)
+    if(abs(m_sign)/=1) error stop 'm_sign must be +1 or -1'
+    mmode_g=m_sign*mmode
+    br_island=cmplx(br_island_re,br_island_im,dp)
+    if(real_b_source.and.abs(br_island)==0) error stop 'real_b_source needs a nonzero br_island'
+    call initialize_gorilla(ipert_in=ipert_island)
     if(anomalous_diffusion_coefficient>0.0_dp.and.transport_boundary==1) then
         ! grid_kind=5 maps s to geometric rho through normalized toroidal flux.
         ! Its outer boundary is a regular n3-gon in (R-R0,Z), not a circle.
@@ -155,7 +171,8 @@ program gorilla_orbit_response
     end if
     mesh_seconds=omp_get_wtime()-mesh_start
     do j=1,flux_points
-        flux_r(j)=1.0_dp+49.0_dp*real(j-1,dp)/real(flux_points-1,dp)
+        ! gorilla-islands: mapping range up to a_analytic_circ - 0.5 cm (was fixed 1..50 cm).
+        flux_r(j)=1.0_dp+(a_analytic_circ-1.5_dp)*real(j-1,dp)/real(flux_points-1,dp)
         flux_psi(j)=abs(psi_pol_analytic_circ(flux_r(j)))
     end do
     d=2*M+1
@@ -398,7 +415,7 @@ contains
         end do
         s%spawn_error=max(s%spawn_error,abs(s%rnow-r0))
         if(abs(s%rnow-r0)>1e-8_dp) error stop 'could not match output flux radius'
-        s%alpha0=mmode*theta_sfl(s%x)+nmode*n_field_periods_manual*s%x(2)
+        s%alpha0=mmode_g*theta_sfl(s%x)+nmode*n_field_periods_manual*s%x(2)
         if(anomalous_diffusion_coefficient>0) call initialize_diffusion_reference(s)
         ! Measure the sign and frequency directly, before applying any OU kick.
         s%probe_x=s%x; s%probe_vp=s%vp; s%probe_vperp=s%vperp
@@ -407,7 +424,7 @@ contains
         call orbit_timestep_gorilla(s%probe_x,s%probe_vp,s%probe_vperp,s%probe_dt, &
             s%probe_initialized,s%probe_tetr,s%probe_iface)
         if(s%probe_tetr==-1) error stop 'phase probe lost'
-        s%phase_probe=mmode*theta_sfl(s%probe_x) &
+        s%phase_probe=mmode_g*theta_sfl(s%probe_x) &
             +nmode*n_field_periods_manual*s%probe_x(2)-s%alpha0
         s%phase_probe=atan2(sin(s%phase_probe),cos(s%phase_probe))/s%probe_dt
         s%predict_phase=bg0(4)+bg0(3)*s%v0
@@ -419,7 +436,7 @@ contains
             call orbit_timestep_gorilla(s%probe_x,s%probe_vp,s%probe_vperp,s%probe_dt, &
                 s%probe_initialized,s%probe_tetr,s%probe_iface)
             if(s%probe_tetr==-1) error stop 'zero-velocity phase probe lost'
-            s%phase_probe=mmode*theta_sfl(s%probe_x)+nmode*n_field_periods_manual*s%probe_x(2)-s%alpha0
+            s%phase_probe=mmode_g*theta_sfl(s%probe_x)+nmode*n_field_periods_manual*s%probe_x(2)-s%alpha0
             s%phase_probe=atan2(sin(s%phase_probe),cos(s%phase_probe))/s%probe_dt
             s%zero_v_phase_error=max(s%zero_v_phase_error,abs(s%phase_probe-bg0(4))/bg0(6))
         end if
@@ -652,7 +669,7 @@ contains
         type(marker_state),intent(inout) :: s
         real(dp),intent(in) :: theta,Rlocal
         real(dp) :: a,c,htheta,hphi,norm,h(3),sintheta,costheta
-        a=mmode/r0;c=nmode*n_field_periods_manual/R0_analytic_circ
+        a=mmode_g/r0;c=nmode*n_field_periods_manual/R0_analytic_circ
         htheta=(a*bg0(3)-c*bg0(2))/(a*a+c*c)
         hphi=(c*bg0(3)+a*bg0(2))/(a*a+c*c)
         norm=sqrt(htheta*htheta+hphi*hphi);htheta=htheta/norm;hphi=hphi/norm
@@ -788,7 +805,7 @@ contains
         else
             s%rnow=flux_radius(s%x,s%tetr)
             call sample_background(s%rnow,s%bgt)
-            s%alpha=mmode*theta_sfl(s%x)+nmode*n_field_periods_manual*s%x(2)
+            s%alpha=mmode_g*theta_sfl(s%x)+nmode*n_field_periods_manual*s%x(2)
             s%hphase=exp(ii*(s%alpha-s%alpha0))
         end if
         s%max_radial_excursion=max(s%max_radial_excursion,abs(s%rnow-r0))
@@ -796,6 +813,9 @@ contains
         s%source_phase=exp(ii*wave*s%rnow)*s%hphase
         s%present_source(:,1)=ii*clight*s%bgt(2)/s%bgt(13)*s%coef*s%source_phase
         s%present_source(:,2)=-s%vp/s%bgt(13)*s%coef*s%source_phase
+        if(real_b_source.and..not.cylinder_only) s%present_source(:,2)=s%present_source(:,2) &
+            -s%vp/s%bgt(13)*s%coef*exp(ii*wave*s%rnow)*conjg(br_island)/br_island &
+            *exp(-ii*(s%alpha+s%alpha0))
         if(model==1) s%present_source(:,3)=s%bgt(6)*((s%vp/s%bgt(7))**2-1.0_dp)*s%source_phase
         if(track_real) s%real_present=s%present_source(:,1:3)
         s%cphase=exp(ii*s%vc_phase)
