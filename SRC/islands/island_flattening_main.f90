@@ -48,9 +48,13 @@ program island_flattening_main
     ! d(dw_c)/dt = -n_bar (A1 + A2 E/T) rdot_c, with KIM's A1, A2, T, k_s, B at the marker radius.
     ! Adiabatic charge is added in post-processing. Binary output flattening_phi.bin.
     character(len=256) :: kim_background_file = ''
+    ! Opt-in: drive the potential channels by the island-modified distribution. Linearising
+    ! the exact characteristics in Phi gives d(dw_c)/dt = -(n_bar - w) (A1 + A2 E/T) rdot_c,
+    ! i.e. the factor (1 - W), W = w/n_bar, on the source (W = 0 recovers the default).
+    logical :: phi_island_weight = .false.
     namelist /flattening_nml/ n_markers, seed, nx, n_alpha, n_windows, m_mode, n_mode, iswmode, &
         dt, t_total, rho_min, rho_max, buffer_width, r_s, x_min, x_max, collisions, profile_dir, &
-        d_profile_file, d_scale, buffer_rate, source_dr, deltaf, kim_background_file
+        d_profile_file, d_scale, buffer_rate, source_dr, deltaf, kim_background_file, phi_island_weight
 
     real(dp), allocatable :: pr(:), pn(:), pte(:), pti(:), dr_(:), dd(:)
     logical :: diffusion = .false.
@@ -140,7 +144,7 @@ contains
     subroutine trace_marker(imarker, acc)
         integer, intent(in) :: imarker
         type(acc_t), intent(inout) :: acc
-        real(dp) :: x(3), vpar, vperp, w, t, r, lnf_before
+        real(dp) :: x(3), vpar, vperp, w, t, r, lnf_before, w_before
         integer :: cell, face, istep, iwin, nr0
         real(dp), allocatable :: wp(:), src_b(:), src_a(:)
         logical :: initialized
@@ -160,10 +164,15 @@ contains
             if (phi_columns) call phi_sources(x, vpar, vperp, src_b)
             nr0 = n_redraw
             call orbit_timestep_gorilla(x, vpar, vperp, dt, initialized, cell, face)
+            w_before = w
             if (deltaf .and. cell /= -1) w = w - n_bar*(ln_f0(x, vpar, vperp) - lnf_before)
             if (phi_columns .and. cell /= -1) then
                 call phi_sources(x, vpar, vperp, src_a)
-                wp = wp - n_bar*dt*0.5_dp*(src_b + src_a)
+                if (phi_island_weight) then
+                    wp = wp - dt*0.5_dp*((n_bar - w_before)*src_b + (n_bar - w)*src_a)
+                else
+                    wp = wp - n_bar*dt*0.5_dp*(src_b + src_a)
+                end if
             end if
             if (cell == -1) then
                 r = minor_radius(x)
