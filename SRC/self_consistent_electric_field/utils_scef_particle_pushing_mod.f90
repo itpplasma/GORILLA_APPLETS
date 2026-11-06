@@ -9,6 +9,13 @@ module utils_scef_particle_pushing_mod
     integer, parameter :: max_problem_dumps = 1000
     integer :: n_problem_dumps = 0
 
+    !Radial flux recording (in%flux_n_time_bins > 0): net weighted crossings of each flux surface (vertex index
+    !k = 1..grid_size(1)+1; outward = +), per time bin of the tracing time and per marker group (n mod
+    !n_flux_groups, for batch-means errors). Thread-private accumulation, summed after the marker loop.
+    integer, parameter :: n_flux_groups = 8
+    real(dp), dimension(:,:,:), allocatable :: flux_local
+    !$omp threadprivate(flux_local)
+
 contains
 
 subroutine parallelised_particle_pushing(species,j,boole_diffusion_coefficient,n_particles_in)
@@ -39,6 +46,7 @@ subroutine parallelised_particle_pushing(species,j,boole_diffusion_coefficient,n
     type(local_rr_t)                                  :: local_rr
     real(dp), dimension(10)                           :: particle_state_for_rr
     real(dp), dimension(:), allocatable               :: marker_shell, shell_sum, shell_sum_sq
+    real(dp), dimension(:,:,:), allocatable           :: flux_total
 
     if (present(n_particles_in)) then
         n_particles = n_particles_in
@@ -63,6 +71,11 @@ subroutine parallelised_particle_pushing(species,j,boole_diffusion_coefficient,n
 
     t_tot = 0.0_dp
 
+    if ((in%flux_n_time_bins.gt.0).and.(.not.boole_diffusion_coefficient)) then
+        allocate(flux_total(grid_size(1)+1, in%flux_n_time_bins, n_flux_groups))
+        flux_total = 0.0_dp
+    endif
+
     !Each marker's density contribution per flux shell (sum and sum of squares over the markers) gives the
     !statistical error of the shell densities, used for the noise-based stopping criteria
     allocate(marker_shell(grid_size(1)), shell_sum(grid_size(1)), shell_sum_sq(grid_size(1)))
@@ -76,12 +89,16 @@ subroutine parallelised_particle_pushing(species,j,boole_diffusion_coefficient,n
 
     !$OMP PARALLEL DEFAULT(NONE) &
     !$OMP& SHARED(counter, kpart,species, in, c, iantithetic, start, j, s, boole_diffusion_coefficient,n_particles,rr,weights, &
-    !$OMP& one_d) &
+    !$OMP& one_d, flux_total) &
     !$OMP& REDUCTION(+:t_tot) &
     !$OMP& PRIVATE(p,l,n,i,x,v_save,vpar,vperp,t,ind_tetr,iface,local_tetr_moments,local_counter,particle_status,t_step_s,k,v, &
     !$OMP& vpar_save, vperp_save, particle_state_for_rr, v_init) &
     !$OMP& FIRSTPRIVATE(local_rr,marker_shell,shell_sum,shell_sum_sq)
     if (omp_get_thread_num().eq.0) print*, 'get number of threads', omp_get_num_threads()
+    if ((in%flux_n_time_bins.gt.0).and.(.not.boole_diffusion_coefficient)) then
+        allocate(flux_local(size(flux_total,1), size(flux_total,2), size(flux_total,3)))
+        flux_local = 0.0_dp
+    endif
     !Dynamic scheduling: marker lifetimes differ by orders of magnitude (long-lived ions in the core),
     !so fixed blocks of markers per thread leave most threads idle. The random numbers are seeded per
     !marker (pair), so the result does not depend on which thread pushes which marker.
@@ -189,7 +206,17 @@ subroutine parallelised_particle_pushing(species,j,boole_diffusion_coefficient,n
         !$omp end critical
     enddo !n
     !$OMP END DO
+    if (allocated(flux_local)) then
+        !$omp critical (scef_flux_sum)
+        flux_total = flux_total + flux_local
+        !$omp end critical (scef_flux_sum)
+        deallocate(flux_local)
+    endif
     !$OMP END PARALLEL
+    if (allocated(flux_total)) then
+        call write_radial_flux(species, j, n_particles, flux_total)
+        deallocate(flux_total)
+    endif
 
     !The serial code after this (e.g. the electron random walk) draws from the master thread's stream, whose
     !last per-marker seed depends on the dynamic schedule: reset it to a fixed state
@@ -345,6 +372,9 @@ subroutine orbit_timestep_gorilla_self_consistent_ef(x,vpar,vperp,t,particle_sta
         t%remain = t%remain - t_pass
         t_step_s = t_step_s - t_pass
 
+        if (allocated(flux_local)) call record_radial_crossing(ind_tetr_save, ind_tetr, x, &
+                                            t%confined + t%step - t%remain, start%t(species), real(weights%w(n,species),dp), n)
+
         call update_local_tetr_moments(local_tetr_moments,ind_tetr_save,n,optional_quantities,species)
         if (present(marker_shell) .and. allocated(g%shell_of_prism)) then
             ns_marker = g%shell_of_prism((ind_tetr_save-1)/3+1)
@@ -494,5 +524,89 @@ subroutine treat_particles_that_are_lost_but_should_not_be(z_save_at_x_save,ind_
     z_save = z_save_at_x_save
 
 end subroutine treat_particles_that_are_lost_but_should_not_be
+
+subroutine record_radial_crossing(ind_tetr_old, ind_tetr_new, x, t_now, t_total, w, n)
+
+    !Adds the marker weight to every flux surface crossed between two tetrahedra (outward +, inward -).
+    !A marker leaving the domain at the outer boundary crosses the last surface; one leaving through the
+    !inner hole is mirrored and does not cross anything.
+
+    use gorilla_applets_types_mod, only: g, in
+    use tetra_grid_settings_mod, only: grid_size
+
+    integer, intent(in)                :: ind_tetr_old, ind_tetr_new, n
+    real(dp), dimension(3), intent(in) :: x
+    real(dp), intent(in)               :: t_now, t_total, w
+    integer :: ns_old, ns_new, k, ibin, igroup
+
+    if (.not.allocated(g%shell_of_prism)) return
+    ns_old = g%shell_of_prism((ind_tetr_old-1)/3+1)
+    if (ind_tetr_new.eq.-1) then
+        if (x(1).lt.0.99_dp) return
+        ns_new = grid_size(1)+1
+    else
+        ns_new = g%shell_of_prism((ind_tetr_new-1)/3+1)
+    endif
+    if (ns_new.eq.ns_old) return
+
+    ibin = min(max(int(t_now/t_total*in%flux_n_time_bins) + 1, 1), in%flux_n_time_bins)
+    igroup = mod(n-1, n_flux_groups) + 1
+    if (ns_new.gt.ns_old) then
+        do k = ns_old+1, ns_new
+            flux_local(k, ibin, igroup) = flux_local(k, ibin, igroup) + w
+        enddo
+    else
+        do k = ns_new+1, ns_old
+            flux_local(k, ibin, igroup) = flux_local(k, ibin, igroup) - w
+        enddo
+    endif
+
+end subroutine record_radial_crossing
+
+subroutine write_radial_flux(species, j, n_particles, flux_total)
+
+    !radial_flux_species<species>_<j>.dat: per flux surface k (s = g%s_vertices(k)) and time bin, the net
+    !number of physical particles that crossed outward (sum of weights / number of markers), per marker group.
+    !Divide by the bin width for the flux in particles/s.
+
+    use gorilla_applets_types_mod, only: g, in, start, output
+    use tetra_grid_settings_mod, only: grid_size
+
+    integer, intent(in) :: species, j, n_particles
+    real(dp), dimension(:,:,:), intent(in) :: flux_total
+    integer :: k, ib, unit_flux, ns, ind_prism
+    character(len=100) :: filename
+    real(dp), dimension(:), allocatable :: shell_volume
+
+    allocate(shell_volume(grid_size(1)))
+    shell_volume = 0.0_dp
+    do ind_prism = 1, size(g%shell_of_prism)
+        ns = g%shell_of_prism(ind_prism)
+        shell_volume(ns) = shell_volume(ns) + output%prism_volumes(ind_prism)
+    enddo
+
+    write(filename,'(a,i0,a,i0,a)') 'radial_flux_species', species, '_', j, '.dat'
+    open(newunit=unit_flux, file=trim(filename), status='replace')
+    write(unit_flux,'(a,i0,a,i0,a,es16.8,a,i0)') '# n_bins ', in%flux_n_time_bins, ' n_groups ', n_flux_groups, &
+        ' tracing_time[s] ', start%t(species), ' n_markers ', n_particles
+    write(unit_flux,'(a)') '# k s_k bin t_start[s] t_end[s] crossings_per_group(1..n_groups) [particles]'
+    do k = 1, grid_size(1)+1
+        do ib = 1, in%flux_n_time_bins
+            write(unit_flux,'(i5,es20.12,i5,2es16.8,*(es20.11))') k, g%s_vertices(k), ib, &
+                start%t(species)*(ib-1)/in%flux_n_time_bins, start%t(species)*ib/in%flux_n_time_bins, &
+                flux_total(k, ib, :)/n_particles*n_flux_groups
+        enddo
+    enddo
+    close(unit_flux)
+
+    open(newunit=unit_flux, file='flux_shell_volumes.dat', status='replace')
+    write(unit_flux,'(a)') '# ns s_inner s_outer volume[cm^3]'
+    do ns = 1, grid_size(1)
+        write(unit_flux,'(i5,3es20.12)') ns, g%s_vertices(ns), g%s_vertices(ns+1), shell_volume(ns)
+    enddo
+    close(unit_flux)
+    print*, 'radial flux of species ', species, ' written to ', trim(filename)
+
+end subroutine write_radial_flux
 
 end module utils_scef_particle_pushing_mod

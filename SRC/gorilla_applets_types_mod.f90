@@ -157,6 +157,7 @@ module gorilla_applets_types_mod
     real(dp) :: diffusion_max_spread_cells = 1.0_dp !used in self consistent electric field: cap of that longer tau, final spread sqrt(2 B tau) <= this many cell widths (<=0 = no cap)
     character(len=256) :: thermodiffusion_table_file = '' !used in self consistent electric field: table of c(s, -dPhi/ds) for the electron random walk, overrides thermodiffusion_coefficient ('' = off)
     logical  :: boole_measured_drift = .false.      !used in self consistent electric field: electron random walk with the measured calibration drift A and tabulated B (no fit), the calibration field replaced by the current one
+    integer  :: flux_n_time_bins = 0                !used in self consistent electric field: >0 records the net weighted radial crossings of every flux surface by honestly traced markers in this many time bins of the tracing time (radial_flux_species<k>_<j>.dat; 0 = off)
     end type input_t
 
     type(input_t) :: in
