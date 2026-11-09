@@ -23,7 +23,8 @@ subroutine read_self_consistent_electric_field_inp_into_type
                boole_write_electric_potential, boole_write_moments, boole_write_fourier_moments, boole_write_exit_data, &
                boole_write_grid_data, boole_preserve_energy_and_momentum_during_collisions, boole_static_ne, reduced_output
     integer :: i_integrator_type, seed_option, n_electric_potential_updates, update_dimension, n_species, n_source_updates
-    integer :: i_collision_mode, n_particles_diffusion, flux_n_time_bins
+    integer :: i_collision_mode, n_particles_diffusion, flux_n_time_bins, diffusion_ns_min, diffusion_ns_max
+    character(len=256) :: diffusion_fill_file
     logical :: boole_honest_tracing(2), boole_recompute_D(2)
 
     integer :: s_inp_unit
@@ -40,7 +41,7 @@ subroutine read_self_consistent_electric_field_inp_into_type
     & diffusion_tau_collisions, edge_buffer_width, noise_tolerance_factor, potential_relaxation_factor, &
     & boole_adaptive_relaxation, restart_phi_file, restart_source_file, thermodiffusion_coefficient, &
     & ion_tracing_time_limit, diffusion_sigma_A_target, diffusion_max_spread_cells, thermodiffusion_table_file, &
-    & boole_measured_drift, flux_n_time_bins
+    & boole_measured_drift, flux_n_time_bins, diffusion_ns_min, diffusion_ns_max, diffusion_fill_file
 
     quasineutrality_tol = 0.0_dp   !optional in the .inp: no early exit unless set
     i_collision_mode = 1           !optional: full collision operator
@@ -61,6 +62,9 @@ subroutine read_self_consistent_electric_field_inp_into_type
     thermodiffusion_table_file = ''       !optional: constant thermodiffusion_coefficient
     boole_measured_drift = .false.        !optional: walk with the fitted ln B and the field drift only
     flux_n_time_bins = 0                  !optional: no radial flux recording
+    diffusion_ns_min = 0                  !optional: calibrate all flux surfaces
+    diffusion_ns_max = 0
+    diffusion_fill_file = ''
     open(newunit = s_inp_unit, file='self_consistent_ef.inp', status='unknown')
     read(s_inp_unit,nml=self_consistent_ef_nml)
     close(s_inp_unit)
@@ -120,6 +124,18 @@ subroutine read_self_consistent_electric_field_inp_into_type
     in%thermodiffusion_table_file = thermodiffusion_table_file
     in%boole_measured_drift = boole_measured_drift
     in%flux_n_time_bins = flux_n_time_bins
+    in%diffusion_ns_min = diffusion_ns_min
+    in%diffusion_ns_max = diffusion_ns_max
+    in%diffusion_fill_file = diffusion_fill_file
+    if (in%diffusion_ns_min.gt.0) then
+        if ((in%diffusion_ns_min.lt.2).or.(in%diffusion_ns_max.lt.in%diffusion_ns_min).or. &
+            (len_trim(in%diffusion_fill_file).eq.0).or.(in%diffusion_scan_s0.gt.0.0_dp)) then
+            print*, 'Error: diffusion_ns_min > 0 needs 2 <= diffusion_ns_min <= diffusion_ns_max, a diffusion_fill_file '// &
+                    'and diffusion_scan_s0 <= 0.'
+            print*, 'Program terminated'
+            stop
+        endif
+    endif
 
     print *,'GORILLA_APPLETS: Loaded input data from self_consistent_ef.inp'
 

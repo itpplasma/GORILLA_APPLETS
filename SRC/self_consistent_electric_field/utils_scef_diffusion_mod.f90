@@ -92,6 +92,21 @@ subroutine calc_diffusion_coefficients(species)
         ns_first = minloc(abs(g%s_vertices(2:grid_size(1))-in%diffusion_scan_s0), dim=1) + 1
         ns_last = ns_first
     endif
+    if (in%diffusion_ns_min.gt.0) then
+        !Restricted calibration: the other surfaces keep A, B from an earlier run's A_and_B file
+        if (in%diffusion_ns_max.gt.grid_size(1)) then
+            print*, 'Error: diffusion_ns_max must be <= ', grid_size(1)
+            stop
+        endif
+        ns_first = in%diffusion_ns_min
+        ns_last = in%diffusion_ns_max
+        open(newunit=file_id, file=trim(in%diffusion_fill_file), status='old', action='read')
+        do i = 1,grid_size(1)+1
+            read(file_id,*) dc%A(i, species), dc%B(i, species)
+        enddo
+        close(file_id)
+        print*, 'calibrating flux surfaces ', ns_first, ' to ', ns_last, ', the others from ', trim(in%diffusion_fill_file)
+    endif
 
     !Quality of the calibration per flux surface (one line each): shape of the final displacement distribution,
     !the drift from the end positions with its statistical error, and the fit of <ds>(t)

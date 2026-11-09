@@ -158,6 +158,9 @@ module gorilla_applets_types_mod
     character(len=256) :: thermodiffusion_table_file = '' !used in self consistent electric field: table of c(s, -dPhi/ds) for the electron random walk, overrides thermodiffusion_coefficient ('' = off)
     logical  :: boole_measured_drift = .false.      !used in self consistent electric field: electron random walk with the measured calibration drift A and tabulated B (no fit), the calibration field replaced by the current one
     integer  :: flux_n_time_bins = 0                !used in self consistent electric field: >0 records the net weighted radial crossings of every flux surface by honestly traced markers in this many time bins of the tracing time (radial_flux_species<k>_<j>.dat; 0 = off)
+    integer  :: diffusion_ns_min = 0                !used in self consistent electric field: >0 calibrates only the flux surfaces ns = diffusion_ns_min..diffusion_ns_max (inner vertices, 2..grid_size(1)); the others take A, B from diffusion_fill_file (0 = all surfaces)
+    integer  :: diffusion_ns_max = 0
+    character(len=256) :: diffusion_fill_file = ''  !used in self consistent electric field: A_and_B_species<k>.dat of an earlier run, read for the surfaces outside diffusion_ns_min..diffusion_ns_max
     end type input_t
 
     type(input_t) :: in
