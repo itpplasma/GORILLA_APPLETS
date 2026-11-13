@@ -52,9 +52,14 @@ program island_flattening_main
     ! the exact characteristics in Phi gives d(dw_c)/dt = -(n_bar - w) (A1 + A2 E/T) rdot_c,
     ! i.e. the factor (1 - W), W = w/n_bar, on the source (W = 0 recovers the default).
     logical :: phi_island_weight = .false.
+    ! Opt-in (needs iswmode = 5 and kim_background_file): KIM's collision model 0. The
+    ! Ornstein-Uhlenbeck step on v_par uses KIM's constant collision frequency nu(r)
+    ! (background column 6) instead of GORILLA's velocity-dependent Coulomb rate.
+    logical :: ou_kim_nu = .false.
     namelist /flattening_nml/ n_markers, seed, nx, n_alpha, n_windows, m_mode, n_mode, iswmode, &
         dt, t_total, rho_min, rho_max, buffer_width, r_s, x_min, x_max, collisions, profile_dir, &
-        d_profile_file, d_scale, buffer_rate, source_dr, deltaf, kim_background_file, phi_island_weight
+        d_profile_file, d_scale, buffer_rate, source_dr, deltaf, kim_background_file, phi_island_weight, &
+        ou_kim_nu
 
     real(dp), allocatable :: pr(:), pn(:), pte(:), pti(:), dr_(:), dd(:)
     logical :: diffusion = .false.
@@ -101,6 +106,8 @@ program island_flattening_main
         if (.not. deltaf) error stop 'potential columns need deltaf'
         call load_kim_background()
     end if
+    if (ou_kim_nu .and. (iswmode /= 5 .or. .not. phi_columns)) &
+        error stop 'ou_kim_nu needs iswmode = 5 and kim_background_file'
 
     n_steps = nint(t_total/dt)
     steps_per_window = max(1, n_steps/n_windows)
@@ -282,7 +289,7 @@ contains
         real(dp), intent(in) :: x(3)
         real(dp), intent(inout) :: vpar, vperp
         real(dp) :: r, dens, te, ti, e0, v0, z(5), tau_left, dtau, u(3)
-        real(dp) :: efcolf(2), velrat(2), enrat(2)
+        real(dp) :: efcolf(2), velrat(2), enrat(2), bg(13)
         integer :: ierr
         r = minor_radius(x)
         call background(r, dens, te, ti)
@@ -291,11 +298,17 @@ contains
             [dens, dens], [ti, te], e0, v0, efcolf, velrat, enrat)
         z = [x(1), x(2), x(3), 1.0_dp, vpar/sqrt(vpar**2 + vperp**2)]
         tau_left = dt*v0
+        if (ou_kim_nu) call kim_sample(r, bg)
         do while (tau_left > 0)
             call random_number(u)
             u(1) = sign(1.0_dp, u(1) - 0.5_dp)
             u(3) = sqrt(12.0_dp)*(u(3) - 0.5_dp)
-            call stost(efcolf, velrat, enrat, z, dtau, iswmode, ierr, tau_left, u)
+            if (ou_kim_nu) then
+                ! nu [1/s] -> code units (1/length): dtau = dt*v0 is a length
+                call stost(efcolf, velrat, enrat, z, dtau, iswmode, ierr, tau_left, u, nu_override=bg(6)/v0)
+            else
+                call stost(efcolf, velrat, enrat, z, dtau, iswmode, ierr, tau_left, u)
+            end if
             if (ierr == 1) error stop 'stost: pitch outside [-1, 1]'
             if (ierr /= 0) acc%coll_errors = acc%coll_errors + 1
             tau_left = tau_left - dtau
