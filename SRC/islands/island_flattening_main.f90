@@ -19,7 +19,7 @@ program island_flattening_main
     use tetra_grid_settings_mod, only: load_tetra_grid_inp, R0_analytic_circ, n_field_periods
     use tetra_physics_mod, only: particle_mass, particle_charge
     use constants, only: ev2erg, echarge, amp, ame, pi
-    use collis_ions, only: collis_init, stost
+    use collis_ions, only: collis_init, stost, nu_scale_factor
     use anomalous_transport_displacement_mod, only: anomalous_transport_displacement, displace_by_straight_line
     implicit none
 
@@ -56,10 +56,16 @@ program island_flattening_main
     ! Ornstein-Uhlenbeck step on v_par uses KIM's constant collision frequency nu(r)
     ! (background column 6) instead of GORILLA's velocity-dependent Coulomb rate.
     logical :: ou_kim_nu = .false.
+    ! Opt-in (needs iswmode = 5, excludes ou_kim_nu): Maxwellian-preserving version of the
+    ! OU step with GORILLA's velocity-dependent rate nu(v) = 4 dhh(v). The plain step relaxes
+    ! to f_M/nu(v), not to f_M (stost, argument ou_maxwell).
+    logical :: ou_maxwell = .false.
+    ! Factor on all collision rates of stost (collis_ions: nu_scale_factor); 1 = unchanged.
+    real(dp) :: nu_scale = 1.0_dp
     namelist /flattening_nml/ n_markers, seed, nx, n_alpha, n_windows, m_mode, n_mode, iswmode, &
         dt, t_total, rho_min, rho_max, buffer_width, r_s, x_min, x_max, collisions, profile_dir, &
         d_profile_file, d_scale, buffer_rate, source_dr, deltaf, kim_background_file, phi_island_weight, &
-        ou_kim_nu
+        ou_kim_nu, ou_maxwell, nu_scale
 
     real(dp), allocatable :: pr(:), pn(:), pte(:), pti(:), dr_(:), dd(:)
     logical :: diffusion = .false.
@@ -108,6 +114,10 @@ program island_flattening_main
     end if
     if (ou_kim_nu .and. (iswmode /= 5 .or. .not. phi_columns)) &
         error stop 'ou_kim_nu needs iswmode = 5 and kim_background_file'
+    if (ou_maxwell .and. (iswmode /= 5 .or. ou_kim_nu)) &
+        error stop 'ou_maxwell needs iswmode = 5 and excludes ou_kim_nu'
+    if (nu_scale <= 0) error stop 'nu_scale must be positive'
+    nu_scale_factor = nu_scale
 
     n_steps = nint(t_total/dt)
     steps_per_window = max(1, n_steps/n_windows)
@@ -306,6 +316,8 @@ contains
             if (ou_kim_nu) then
                 ! nu [1/s] -> code units (1/length): dtau = dt*v0 is a length
                 call stost(efcolf, velrat, enrat, z, dtau, iswmode, ierr, tau_left, u, nu_override=bg(6)/v0)
+            else if (ou_maxwell) then
+                call stost(efcolf, velrat, enrat, z, dtau, iswmode, ierr, tau_left, u, ou_maxwell=.true.)
             else
                 call stost(efcolf, velrat, enrat, z, dtau, iswmode, ierr, tau_left, u)
             end if
