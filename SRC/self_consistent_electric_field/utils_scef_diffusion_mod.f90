@@ -13,6 +13,21 @@ module utils_scef_diffusion_mod
 
 contains
 
+integer function rw_wall_vertex() result(k_wall)
+    !Vertex index of the wall of the random-walk ghost layer (in%rw_ghost_layer_width > 0: the vertex nearest
+    !s = (1 - width)^2), grid_size(1)+1 (s = 1) without ghost layer. A and B beyond the wall are not used by the walk.
+
+    use gorilla_applets_types_mod, only: in, g
+    use tetra_grid_settings_mod, only: grid_size
+
+    k_wall = grid_size(1)+1
+    if (in%rw_ghost_layer_width.gt.0.0_dp) then
+        k_wall = minloc(abs(g%s_vertices - (1.0_dp - in%rw_ghost_layer_width)**2), 1)
+        k_wall = min(max(k_wall, 3), grid_size(1))
+    endif
+
+end function rw_wall_vertex
+
 subroutine calc_diffusion_coefficients(species)
     !Calibration run: pushes test particles of the given species and fits A, B
     !on every flux layer. Writes A_and_B_<species>.dat for later reuse.
@@ -99,7 +114,9 @@ subroutine calc_diffusion_coefficients(species)
     s%time = [(start%t(species)/s%k*i,i = 1,s%k)]
 
     ns_first = 2
-    ns_last = grid_size(1)
+    !With the ghost layer the walk only uses A and B up to the wall vertex: the surfaces beyond it are not calibrated
+    !(they would only enter the smoothing of A, B and the step-size envelope next to the wall)
+    ns_last = min(grid_size(1), rw_wall_vertex())
     if (in%diffusion_scan_s0.gt.0.0_dp) then
         ns_first = minloc(abs(g%s_vertices(2:grid_size(1))-in%diffusion_scan_s0), dim=1) + 1
         ns_last = ns_first
@@ -301,6 +318,14 @@ subroutine calc_diffusion_coefficients(species)
         return
     endif
 
+    !Surfaces beyond the ghost-layer wall: not calibrated, constant continuation of the wall vertex, marked as biased
+    !(frac_edge stays 1) so that the smoothing of the measured drift ignores them
+    if (ns_last.lt.grid_size(1)) then
+        dc%A(ns_last+1:grid_size(1), species) = dc%A(ns_last, species)
+        dc%B(ns_last+1:grid_size(1), species) = dc%B(ns_last, species)
+        print*, 'calibration: surfaces ', ns_last+1, ' to ', grid_size(1), ' beyond the ghost-layer wall not calibrated'
+    endif
+
     !Extrapolate values to the boundaries
     extrapolation_factor = (g%s_vertices(2)-g%s_vertices(1))/(g%s_vertices(3)-g%s_vertices(2))
     dc%A(1, species) =     dc%A(2, species) + (dc%A(2, species)-dc%A(3, species))*extrapolation_factor
@@ -471,8 +496,11 @@ subroutine calc_density_via_random_walk(species)
         dt_cell(ns) = min(dt_cell(ns), cell_size**2/((abs(A)+abs(B))*4))
     enddo
     lambda_dt = 3.0_dp*(g%s_vertices(grid_size(1)+1) - g%s_vertices(1))/grid_size(1)
+    !Only the cells inside the ghost-layer wall (all cells without ghost layer) set the envelope: beyond the wall
+    !A and B are not used by the walk
+    k_wall = rw_wall_vertex()
     do ns = 1,grid_size(1)
-        dt_env(ns) = minval(dt_cell*exp(abs(s_centre - s_centre(ns))/lambda_dt))
+        dt_env(ns) = minval(dt_cell(1:k_wall-1)*exp(abs(s_centre(1:k_wall-1) - s_centre(ns))/lambda_dt))
     enddo
 
     !Ghost layer: the outer layer s >= s_wall (snapped to the nearest vertex) is a reservoir at the target density.
@@ -480,10 +508,7 @@ subroutine calc_density_via_random_walk(species)
     !the ghost walkers below, whose amplitude apply_rw_ghost_layer fits after the exit-time correction.
     boole_ghost = in%rw_ghost_layer_width.gt.0.0_dp
     s_wall = 1.0_dp
-    k_wall = grid_size(1)+1
-    if (boole_ghost) then
-        k_wall = minloc(abs(g%s_vertices - (1.0_dp - in%rw_ghost_layer_width)**2), 1)
-        k_wall = min(max(k_wall, 3), grid_size(1))
+    if (boole_ghost) then   !k_wall = rw_wall_vertex() from above
         s_wall = g%s_vertices(k_wall)
         rw_ghost_vertex(species) = k_wall
     endif
@@ -768,7 +793,7 @@ subroutine get_diffusion_coefficient_data(species, boole_use_fit_function)
     logical, intent(in) :: boole_use_fit_function
 
     character(len=100) :: filename, species_str
-    integer :: id, ns, lower_bound, upper_bound, ios, n_v
+    integer :: id, ns, lower_bound, upper_bound, ios, n_v, k_wall
     real(dp), dimension(:), allocatable :: x,y, qEcal_T
     logical :: success, boole_field_column
     real(dp) :: a0, a1, a2
@@ -805,9 +830,12 @@ subroutine get_diffusion_coefficient_data(species, boole_use_fit_function)
         endif
     enddo
     close(id)
-    !the boundary vertices are always extrapolated
+    !the boundary vertices are always extrapolated; beyond the ghost-layer wall A and B are not used by the walk and
+    !must not enter the smoothing (also for calibration files made without ghost layer)
     dc%frac_axis(1, species) = 1.0_dp
     dc%frac_edge(grid_size(1)+1, species) = 1.0_dp
+    k_wall = rw_wall_vertex()
+    dc%frac_edge(k_wall+1:grid_size(1)+1, species) = 1.0_dp
     if (in%boole_measured_drift.and.(.not.boole_field_column)) print*, 'Warning: ', trim(filename), &
         ' has no calibration-field column; the calibration is assumed to be field-free'
 
@@ -825,8 +853,8 @@ subroutine get_diffusion_coefficient_data(species, boole_use_fit_function)
         do ns = 1,n_v
             if (ns.eq.1) then
                 dc%dB_meas(ns, species) = (dc%B(2, species)-dc%B(1, species))/(g%s_vertices(2)-g%s_vertices(1))
-            elseif (ns.eq.n_v) then
-                dc%dB_meas(ns, species) = (dc%B(n_v, species)-dc%B(n_v-1, species))/(g%s_vertices(n_v)-g%s_vertices(n_v-1))
+            elseif ((ns.eq.n_v).or.(ns.eq.k_wall)) then   !one-sided at the edge and at the ghost-layer wall
+                dc%dB_meas(ns, species) = (dc%B(ns, species)-dc%B(ns-1, species))/(g%s_vertices(ns)-g%s_vertices(ns-1))
             else
                 dc%dB_meas(ns, species) = (dc%B(ns+1, species)-dc%B(ns-1, species))/(g%s_vertices(ns+1)-g%s_vertices(ns-1))
             endif
