@@ -170,6 +170,7 @@ module gorilla_applets_types_mod
     real(dp) :: electron_tracing_time_limit = -1.0_dp !used in self consistent electric field: maximum tracing time [s] of honestly traced electrons (<= 0: time_step)
     real(dp) :: calibration_bias_tolerance = 0.02_dp !used in self consistent electric field: a calibrated surface counts as biased if more than this fraction of its test particles was mirrored at the axis or lost at the edge
     real(dp) :: rw_ghost_layer_width = 0.0_dp !used in self consistent electric field: >0 width in r/a of the outer ghost layer of the random walk (reservoir at the target density; walkers absorbed at its inner edge, inflow fitted so that the last inner shell is at the target; 0 = off)
+    real(dp) :: ion_krook_rate = 0.0_dp !used in self consistent electric field: >0 maximum rate [1/s] of the soft (Krook) ion layer beyond the ghost-layer wall (honestly traced ions are removed there at the rate nu_K(s), ramped linearly from 0 at the wall to ion_krook_rate at half the layer, and refilled at nu_K*n_target; 0 = off)
     end type input_t
 
     type(input_t) :: in

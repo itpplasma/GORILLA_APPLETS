@@ -136,16 +136,20 @@ subroutine run_scef_iterations(source_step)
     use utils_scef_diffusion_mod, only: calc_diffusion_coefficients
     use utils_scef_electric_potential_mod, only: perform_electric_potential_update, calc_quasineutrality_mismatch, print_data
     use utils_scef_diffusion_mod, only: calc_density_via_random_walk, apply_rw_ghost_layer
+    use utils_scef_particle_pushing_mod, only: set_ion_krook_layer
 
     integer, intent(in) :: source_step
     integer :: i, species, n_at_limit
     real(dp) :: mismatch
-    logical :: boole_allow_early_exit, boole_converged, boole_last_update
+    logical :: boole_allow_early_exit, boole_converged, boole_last_update, boole_ion_layer
+    complex(dp), dimension(:), allocatable :: refill_prism
 
     !Intermediate source steps only need a field good enough for the next source update, so they
     !may stop once quasineutral; the last (or only) source step always runs all updates.
     boole_allow_early_exit = (source_step.lt.in%n_source_updates) .and. &
                              ((in%quasineutrality_tol.gt.0.0_dp) .or. (in%noise_tolerance_factor.gt.0.0_dp))
+
+    boole_ion_layer = in%ion_krook_rate.gt.0.0_dp
 
     do i = 1, max(in%n_electric_potential_updates,1)
         !Optional recalibration of the random-walk A,B in the current field (the first update uses the
@@ -174,7 +178,9 @@ subroutine run_scef_iterations(source_step)
                 call calc_density_via_random_walk(species)
             else
                 if (in%boole_collisions) call calc_collision_coefficients_for_all_tetrahedra(species)
+                if (boole_ion_layer .and. (species.eq.1)) call set_ion_krook_layer(ghost_wall_s(), in%ion_krook_rate)
                 call parallelised_particle_pushing(species,i,boole_diffusion_coefficient=.false.)
+                call set_ion_krook_layer(1.0_dp, 0.0_dp)
                 !common time_step for both species (not their tracing-time limits start%t), as assumed by the
                 !exit-time correction below and by the random walk, which normalises by time_step as well
                 call normalise_prism_moments_and_prism_moments_squared(species, time_in=in%time_step)
@@ -189,6 +195,9 @@ subroutine run_scef_iterations(source_step)
             endif
         enddo
 
+        !Refill of the Krook ion layer (absolute densities, added after the exit-time correction below)
+        if (boole_ion_layer) call push_ion_refill_markers(i, ghost_wall_s(), refill_prism)
+
         !prism_moments are normalised by in%time_step, but each particle only lives its own exit time.
         !Rescale by in%time_step / max(mean_exit_time) uniformly across both species so the resulting
         !densities represent what a continuous source would produce at steady state. Uniform scaling
@@ -202,6 +211,7 @@ subroutine run_scef_iterations(source_step)
             if ((species.eq.2).and.(in%boole_static_ne)) cycle
             output%prism_moments(1,:,species) = output%prism_moments(1,:,species) * ep%exit_time_correction
         enddo
+        if (boole_ion_layer) output%prism_moments(1,:,1) = output%prism_moments(1,:,1) + refill_prism
         !Ghost layer of the random-walk species: reservoir inflow fitted to the target at the wall (after the correction)
         if (in%rw_ghost_layer_width.gt.0.0_dp) then
             do species = 1,2
@@ -226,6 +236,112 @@ subroutine run_scef_iterations(source_step)
     enddo
 
 end subroutine run_scef_iterations
+
+function ghost_wall_s() result(s_wall)
+
+    !s of the ghost-layer wall: the vertex nearest s = (1 - rw_ghost_layer_width)^2, as in calc_density_via_random_walk
+
+    use gorilla_applets_types_mod, only: in, g
+    use tetra_grid_settings_mod, only: grid_size
+
+    real(dp) :: s_wall
+    integer :: k_wall
+
+    k_wall = minloc(abs(g%s_vertices - (1.0_dp - in%rw_ghost_layer_width)**2), 1)
+    k_wall = min(max(k_wall, 3), grid_size(1))
+    s_wall = g%s_vertices(k_wall)
+
+end function ghost_wall_s
+
+subroutine push_ion_refill_markers(i, s_wall, refill_prism)
+
+    !Refill of the soft (Krook) ion layer s > s_wall. The layer removes honestly traced ions at the rate nu_K(s)
+    !(krook_rate, see set_ion_krook_layer); in steady state it holds the target density if it is refilled at
+    !nu_K(s)*n_target(s). The refill ions are in%num_particles extra markers born uniformly in s on [s_wall, 1] (and
+    !in theta, phi), with pitch and energy as the source markers (Maxwellian at the local target T_i, Phi not in f).
+    !Their physical density start%density = nu_K*n_target*in%time_step*(1-s_wall)/(1-sfc_s_min): the factor
+    !in%time_step makes the moments normalised by in%time_step absolute densities (rate times residence time, like
+    !the reservoir of the random-walk ghost layer, so they are not scaled by the exit-time correction), the last
+    !factor corrects the position pdf of start%dist_position (uniform on [sfc_s_min, 1]) to the layer. They are
+    !removed like all ions (Krook budget, s = 1, tracing time limit). The ion marker state of the source pass
+    !(start, weights, exit data, moments and marker sums of species 1) is saved before and restored afterwards.
+
+    use gorilla_applets_types_mod, only: in, start, weights, exit_data, output, one_d, g, moment_specs, &
+                                         start_t, weights_t, exit_data_t
+    use tetra_grid_settings_mod, only: grid_size, sfc_s_min, n_field_periods
+    use constants, only: pi
+    use scef_target_profiles_mod, only: target_density, rad_from_s
+    use utils_data_pre_and_post_processing_mod, only: prepare_next_round_of_parallelised_particle_pushing, &
+        calc_collision_coefficients_for_all_tetrahedra, normalise_prism_moments_and_prism_moments_squared
+    use utils_scef_particle_init_mod, only: set_rest_of_individual_particle_specifications
+    use utils_scef_particle_pushing_mod, only: parallelised_particle_pushing, set_ion_krook_layer, krook_rate
+
+    integer, intent(in) :: i
+    real(dp), intent(in) :: s_wall
+    complex(dp), dimension(:), allocatable, intent(out) :: refill_prism
+
+    type(start_t) :: start_sv
+    type(weights_t) :: weights_sv
+    type(exit_data_t) :: exit_data_sv
+    complex(dp), dimension(:,:), allocatable :: tetr_sv, prism_sv, prism_sq_sv
+    real(dp), dimension(:), allocatable :: msum_sv, msum_sq_sv, shell_refill, shell_target
+    real(dp), dimension(:,:,:), allocatable :: rand_matrix
+    real(dp) :: s_n, vol
+    integer :: n, ns, k_b, n_at_limit
+
+    start_sv = start
+    weights_sv = weights
+    exit_data_sv = exit_data
+    tetr_sv = output%tetr_moments(:,:,1)
+    prism_sv = output%prism_moments(:,:,1)
+    if (moment_specs%boole_squared_moments) prism_sq_sv = output%prism_moments_squared(:,:,1)
+    msum_sv = one_d%marker_sum(:,1)
+    msum_sq_sv = one_d%marker_sum_sq(:,1)
+
+    allocate(rand_matrix(5,in%num_particles,1))
+    call random_number(rand_matrix)
+    start%x(1,:,1) = s_wall + rand_matrix(1,:,1)*(1.0_dp - s_wall)
+    start%x(2,:,1) = 2.0_dp*pi*rand_matrix(2,:,1)
+    start%x(3,:,1) = 2.0_dp*pi/n_field_periods*rand_matrix(3,:,1)
+    call set_rest_of_individual_particle_specifications(rand_matrix, species_in=(/1/))
+    call set_ion_krook_layer(s_wall, in%ion_krook_rate)
+    do n = 1, in%num_particles
+        s_n = start%x(1,n,1)
+        start%density(n,1) = krook_rate(s_n)*target_density(rad_from_s(s_n))*in%time_step &
+                             *(1.0_dp - s_wall)/(1.0_dp - sfc_s_min)
+    enddo
+
+    call prepare_next_round_of_parallelised_particle_pushing(1)
+    if (in%boole_collisions) call calc_collision_coefficients_for_all_tetrahedra(1)
+    call parallelised_particle_pushing(1, i, boole_diffusion_coefficient=.false.)
+    call set_ion_krook_layer(1.0_dp, 0.0_dp)
+    call normalise_prism_moments_and_prism_moments_squared(1, time_in=in%time_step)
+    refill_prism = output%prism_moments(1,:,1)
+
+    n_at_limit = count(exit_data%t_confined(:,1).ge.(1.0_dp - 1.0d-10)*start%t(1))
+    print*, 'ion Krook layer refill: wall at s = ', s_wall, ', ', in%num_particles, ' refill markers, mean residence ', &
+            sum(exit_data%t_confined(:,1))/in%num_particles, ' s, ', n_at_limit, ' at the tracing time limit'
+    allocate(shell_refill(grid_size(1)), shell_target(grid_size(1)))
+    do ns = 1, grid_size(1)
+        vol = sum(output%prism_volumes(g%prisms_per_flux_tube(ns,:)))
+        shell_refill(ns) = sum(real(refill_prism(g%prisms_per_flux_tube(ns,:)))*output%prism_volumes(g%prisms_per_flux_tube(ns,:)))/vol
+        shell_target(ns) = 0.5_dp*(target_density(rad_from_s(g%s_vertices(ns))) + target_density(rad_from_s(g%s_vertices(ns+1))))
+    enddo
+    k_b = count(g%s_vertices(2:grid_size(1)+1).le.s_wall + 1.0d-12)   !shells inside the wall
+    print*, 'ion Krook layer refill: density / target per shell inside the wall: ', shell_refill(1:k_b)/shell_target(1:k_b)
+    print*, 'ion Krook layer refill: density / target per shell in the layer: ', &
+            shell_refill(k_b+1:grid_size(1))/shell_target(k_b+1:grid_size(1))
+
+    start = start_sv
+    weights = weights_sv
+    exit_data = exit_data_sv
+    output%tetr_moments(:,:,1) = tetr_sv
+    output%prism_moments(:,:,1) = prism_sv
+    if (moment_specs%boole_squared_moments) output%prism_moments_squared(:,:,1) = prism_sq_sv
+    one_d%marker_sum(:,1) = msum_sv
+    one_d%marker_sum_sq(:,1) = msum_sq_sv
+
+end subroutine push_ion_refill_markers
 
 subroutine save_calibration_files(species, source_step, i)
 

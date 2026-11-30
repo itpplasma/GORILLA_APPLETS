@@ -25,7 +25,41 @@ module utils_scef_particle_pushing_mod
     integer, dimension(:), allocatable    :: th_check
     !$OMP THREADPRIVATE(th_delta_s, th_delta_s_squared, th_f_v, th_check)
 
+    !Soft (Krook) ion layer beyond the ghost-layer wall (in%ion_krook_rate > 0), set by set_ion_krook_layer before a
+    !pushing pass: honestly traced markers in s > krook_s_wall are removed at the rate krook_rate(s). Each marker
+    !draws an exponential budget E (mean 1) at its start and is removed once the integral of krook_rate over its
+    !time spent in the layer exceeds E (survival probability exp(-integral)). Off when krook_rate_max = 0.
+    real(dp) :: krook_s_wall = 1.0_dp, krook_rate_max = 0.0_dp
+    integer :: n_krook_removed = 0
+
 contains
+
+subroutine set_ion_krook_layer(s_wall, rate_max)
+
+    !Switch the Krook layer on (rate_max > 0) or off (rate_max = 0) for the following pushing passes
+
+    real(dp), intent(in) :: s_wall, rate_max
+
+    krook_s_wall = s_wall
+    krook_rate_max = rate_max
+
+end subroutine set_ion_krook_layer
+
+pure function krook_rate(s) result(rate)
+
+    !Removal rate [1/s] at s: 0 inside the wall, rising linearly from 0 at the wall to krook_rate_max at the middle
+    !of the layer [krook_s_wall, 1], constant beyond. The ramp keeps orbits that only graze the layer alive.
+
+    real(dp), intent(in) :: s
+    real(dp) :: rate
+
+    if ((krook_rate_max.le.0.0_dp) .or. (s.le.krook_s_wall)) then
+        rate = 0.0_dp
+    else
+        rate = krook_rate_max*min(1.0_dp, (s - krook_s_wall)/(0.5_dp*(1.0_dp - krook_s_wall)))
+    endif
+
+end function krook_rate
 
 subroutine parallelised_particle_pushing(species,j,boole_diffusion_coefficient,n_particles_in)
 
@@ -55,6 +89,8 @@ subroutine parallelised_particle_pushing(species,j,boole_diffusion_coefficient,n
     type(local_rr_t)                                  :: local_rr
     real(dp), dimension(10)                           :: particle_state_for_rr
     real(dp), dimension(:), allocatable               :: marker_shell, shell_sum, shell_sum_sq
+    real(dp)                                          :: krook_budget, xi_krook
+    logical                                           :: boole_krook, boole_killed
 
     if (present(n_particles_in)) then
         n_particles = n_particles_in
@@ -79,6 +115,8 @@ subroutine parallelised_particle_pushing(species,j,boole_diffusion_coefficient,n
 
     t_tot = 0.0_dp
     n_stuck_markers_removed = 0
+    n_krook_removed = 0
+    boole_krook = (krook_rate_max.gt.0.0_dp) .and. (.not.boole_diffusion_coefficient)
 
     !Each marker's density contribution per flux shell (sum and sum of squares over the markers) gives the
     !statistical error of the shell densities, used for the noise-based stopping criteria
@@ -93,10 +131,10 @@ subroutine parallelised_particle_pushing(species,j,boole_diffusion_coefficient,n
 
     !$OMP PARALLEL DEFAULT(NONE) &
     !$OMP& SHARED(counter, kpart,species, in, c, iantithetic, start, j, s, boole_diffusion_coefficient,n_particles,rr,weights, &
-    !$OMP& one_d) &
+    !$OMP& one_d, boole_krook, n_krook_removed) &
     !$OMP& REDUCTION(+:t_tot) &
     !$OMP& PRIVATE(p,l,n,i,x,v_save,vpar,vperp,t,ind_tetr,iface,local_tetr_moments,local_counter,particle_status,t_step_s,k,v, &
-    !$OMP& vpar_save, vperp_save, particle_state_for_rr, v_init) &
+    !$OMP& vpar_save, vperp_save, particle_state_for_rr, v_init, krook_budget, xi_krook, boole_killed) &
     !$OMP& FIRSTPRIVATE(local_rr,marker_shell,shell_sum,shell_sum_sq)
     if (omp_get_thread_num().eq.0) print*, 'get number of threads', omp_get_num_threads()
     if (boole_diffusion_coefficient) then
@@ -134,6 +172,12 @@ subroutine parallelised_particle_pushing(species,j,boole_diffusion_coefficient,n
     !      open(1000+n)
     ! endif
             v_init = sqrt(vpar**2+vperp**2)
+            boole_killed = .false.
+            krook_budget = huge(1.0_dp)
+            if (boole_krook) then   !drawn only with the layer on, so the random sequence is unchanged otherwise
+                call random_number(xi_krook)
+                krook_budget = -log(1.0_dp - xi_krook)
+            endif
 
             do while (t%confined.lt.start%t(species))
 
@@ -173,10 +217,18 @@ subroutine parallelised_particle_pushing(species,j,boole_diffusion_coefficient,n
                 endif
 
                 call orbit_timestep_gorilla_self_consistent_ef(x,vpar,vperp,t,particle_status,ind_tetr,iface,n,&
-                &local_tetr_moments, local_counter, species, j, t_step_s, k, boole_diffusion_coefficient,local_rr,marker_shell)
+                &local_tetr_moments, local_counter, species, j, t_step_s, k, boole_diffusion_coefficient,local_rr,marker_shell, &
+                krook_budget, boole_killed)
 
                 t%confined = t%confined + t%step - t%remain
                 t_tot = t_tot + t%step - t%remain
+
+                if (boole_killed) then   !removed in the Krook layer: counted as lost
+                    call handle_lost_particles(local_counter, particle_status%lost)
+                    !$omp atomic
+                    n_krook_removed = n_krook_removed + 1
+                    exit
+                endif
 
 
 
@@ -230,13 +282,16 @@ subroutine parallelised_particle_pushing(species,j,boole_diffusion_coefficient,n
     if (.not.in%boole_precalc_collisions) call initialise_seed_for_random_numbers_for_each_thread(n_particles+1, j)
 
     print*, 'Total tracing time of all particles divided by number of particles is: ', t_tot/n_particles, 's'
+    if (boole_krook) print*, 'species ', species, ': ', n_krook_removed, ' of ', n_particles, &
+        ' markers removed in the Krook layer s > ', krook_s_wall
     if (n_stuck_markers_removed.gt.0) print*, 'species ', species, ': ', n_stuck_markers_removed, &
         ' markers removed as lost after ', max_stuck_retries, ' consecutive failed pushes (stuck in the pusher)'
 
 end subroutine parallelised_particle_pushing
 
 subroutine orbit_timestep_gorilla_self_consistent_ef(x,vpar,vperp,t,particle_status,ind_tetr,iface, n,local_tetr_moments, &
-                                local_counter,species, j, t_step_s, k, boole_diffusion_coefficient,local_rr,marker_shell)
+                                local_counter,species, j, t_step_s, k, boole_diffusion_coefficient,local_rr,marker_shell, &
+                                krook_budget, boole_killed)
 
     use pusher_tetra_rk_mod, only: pusher_tetra_rk
     use pusher_tetra_poly_mod, only: pusher_tetra_poly
@@ -273,8 +328,11 @@ subroutine orbit_timestep_gorilla_self_consistent_ef(x,vpar,vperp,t,particle_sta
     type(local_rr_t)                             :: local_rr
     real(dp), dimension(10)                      :: particle_state_for_rr
     real(dp), dimension(:), intent(inout), optional :: marker_shell   !this marker's density contribution per flux shell
+    real(dp), intent(inout), optional            :: krook_budget   !remaining Krook removal budget of this marker
+    logical, intent(out), optional               :: boole_killed   !removed in the Krook layer during this call
 
 
+    if (present(boole_killed)) boole_killed = .false.
     v = sqrt(vpar**2+vperp**2)
     if(.not.particle_status%initialized) then !If orbit_timestep is called for the first time without grid position
         call check_coordinate_domain(x) !Check coordinate domain (optionally perform modulo operation)
@@ -401,6 +459,15 @@ subroutine orbit_timestep_gorilla_self_consistent_ef(x,vpar,vperp,t,particle_sta
             marker_shell(ns_marker) = marker_shell(ns_marker) + real(weights%w(n,species))*optional_quantities%t_hamiltonian
         endif
         if((grid_kind.eq.2).or.(grid_kind.eq.3)) call compute_radial_fluxes(ind_tetr_save,ind_tetr,x)
+
+        !Krook layer: the time t_pass of this push was spent between x_save(1) and x(1)
+        if (present(krook_budget) .and. (krook_rate_max.gt.0.0_dp)) then
+            krook_budget = krook_budget - krook_rate(0.5_dp*(x_save(1) + x(1)))*t_pass
+            if (krook_budget.le.0.0_dp) then
+                if (present(boole_killed)) boole_killed = .true.
+                exit
+            endif
+        endif
 
         if (rr%boole_russian_roulette) then
             particle_state_for_rr = (/vpar,vperp,t%confined,t%remain,t%step,x,dble(ind_tetr),dble(iface)/)
