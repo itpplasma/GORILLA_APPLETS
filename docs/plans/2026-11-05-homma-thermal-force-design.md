@@ -428,3 +428,68 @@ Open:
   `calc_diffusion_coefficient` of the anomalous applet omits this as well.
 - `thermal_force_tokamak` takes 11.6 s on one thread; trim if needed.
 - B12b: the background-flow model (u_i = ωR e_φ + K B/n, q_i = q_dia + L B).
+
+## 13. Benchmark B04–B07, 2026-11-23 (frozen)
+
+Production run in `../thermal-force-benchmark` (branch `gorilla-thermal-force`,
+`scripts/run_gorilla.py`, 13.8 min, 8 threads) at GORILLA_APPLETS `46691fd`:
+`results/gorilla/B04–B07.csv`. `compare.py`: B04, B05, B06, B07 all PASS.
+
+- B04 vs kin6d: largest |GORILLA − kin6d| 0.55 of the tolerance (p_par).
+- B05/B06 vs Homma Eq. (2): all components within 0.2 ± 0.3 %; the common
+  offset is correlated noise (same seeds for all variants).
+- B07, 100 eV/m: GORILLA vs kin6d +0.1 to +0.5 % (gc, particle), +0.5 to
+  +0.8 % (particle−gc); vs the benchmark full-orbit MC within 0.5 %.
+- B07, W3+ 300 eV/m: GORILLA vs MC +0.05 / +0.17 % (gc / particle), but vs
+  kin6d +1.6 / +2.1 %; kin6d sits exactly at 3 × its 100 eV/m value. GORILLA
+  and the MC both contain the (∇T)² terms (§10); kin6d apparently not.
+
+From here on B04–B07 are frozen: any change of kernel, drivers or inputs
+that touches these cases is recorded in this section with its effect.
+
+## 14. B12b: Pfirsch–Schlüter background, 2026-11-30
+
+GORILLA pin moved to 9bdc1fc (GORILLA main: grid_kind 5 axis fan, φ seam);
+all tests unchanged.
+
+Input `background_flows = 'pfirsch_schlueter'` (tokamak driver, flux
+profiles; default `'none'`). At each collision the background at the guiding
+centre gets (Homma et al. 2016, NF 56, 036009, Eqs. 12, 16, 17)
+- u = B×∇p/(neB²) − (I/(neB)) dp/dψ (1 − B²/⟨B²⟩) b,
+- q∥ = −(5pI/(2eB)) dT/dψ (1 − B²/⟨B²⟩) b, added to the Braginskii q
+  (whose κ∧ term is q⊥,dia).
+
+I d/dψ is evaluated as B_φ (e_φ×∇f)·B_p/B_p², so no ψ sign convention enters.
+Kernel changes: `homma_ps_background` and the field
+`homma_linear_profile_t%heat_flux_add` (zero in B04–B07, results identical).
+The control run (∇T = 0) keeps only the ∇n parts. Flow and q∥ are uniform
+over the gyro orbit (their variation across ρ is second order).
+
+⟨B²⟩(s) (`thermal_force_flux_average_mod`): one poloidal turn of a field
+line per surface (64 start points on the outboard midplane) in GORILLA's
+field-line mode, with the fluxtube volume dl/B of `fluxtv_pusher_mod`, as
+`fluxtv_mod` does; GORILLA is initialised twice (field lines, then orbits).
+Table in `thermal_force_b2_average.dat`. Needs the magnetic axis (grid_kind
+2, 4, 5).
+
+Assumptions (Homma 2016 Sec. 2.1), enforced where possible:
+- no electric field (assumption 6): stop if eps_Phi ≠ 0, electric noise,
+  strong-field terms, or Er.dat ≠ 0;
+- axisymmetry: stop for noise, helical or MEPHIT perturbations;
+- ⟨B·u⟩ = ⟨B·q⟩ = 0 (assumption 5, no K(ψ)B, L(ψ)B terms): not checkable,
+  POSSIBLE SOURCE OF TROUBLE (real plasmas have net parallel flow set by
+  viscosity; route "D31" in the session notes would supply K, L);
+- Pfirsch–Schlüter regime of the background ions.
+
+Tests: `homma_ps_background` (analytic circular field: ∇·(nu) = 3e-9,
+∇·(q∧ + q∥) = 8e-9 relative, ⟨B·u⟩ = ⟨B·q⟩ = 4e-16, Eqs. 28/29 at
+R0/a = 2e4 to 3e-5); `thermal_force_ps_background` (⟨B²⟩ against the exact
+average within 1 % of 2ε on a 20×40×20 mesh, 0.26 % at 40×80×40; the E-field
+stops). 0.6 s.
+
+First look (example 8 profiles, W3+, 2000 ions, not a benchmark): dr/dt of
+the paired difference −0.534 ± 0.014 m/s without, −0.748 ± 0.020 m/s with the
+PS background over 40–120 τ_s. Over 0–5 τ_s the PS run is less inward
+(−0.335 vs −0.584 m/s): the diamagnetic flow adds the outward classical
+friction term ∝ C₁p′/p; the neoclassical part builds up over ~60 τ_s
+(poloidal averaging of W3+). Magnitude check against Homma Eq. 26: benchmark.
