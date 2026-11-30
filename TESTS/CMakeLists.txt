@@ -25,7 +25,7 @@ target_include_directories(test_transport_normalization.x
 
 add_test(NAME transport_normalization COMMAND test_transport_normalization.x)
 
-foreach(name IN ITEMS homma_coefficients homma_kick stost_cartesian thermal_force_geometry)
+foreach(name IN ITEMS homma_coefficients homma_kick homma_ps_background stost_cartesian thermal_force_geometry)
     add_executable(test_${name}.x test_${name}.f90)
     target_link_libraries(test_${name}.x GORILLA_APPLETS)
     target_include_directories(test_${name}.x
@@ -212,4 +212,16 @@ set_tests_properties(thermal_force_tokamak PROPERTIES
         "APPLETS_ROOT=${CMAKE_SOURCE_DIR};\
 GORILLA_APPLETS_BIN=$<TARGET_FILE:gorilla_applets_main.x>;\
 WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/thermal_force_tokamak_work"
+)
+
+add_test(
+    NAME thermal_force_ps_background
+    COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_thermal_force_ps_background.py
+)
+set_tests_properties(thermal_force_ps_background PROPERTIES
+    ENVIRONMENT
+        "APPLETS_ROOT=${CMAKE_SOURCE_DIR};\
+GORILLA_APPLETS_BIN=$<TARGET_FILE:gorilla_applets_main.x>;\
+WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/thermal_force_ps_background_work"
 )

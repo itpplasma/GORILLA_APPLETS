@@ -32,6 +32,12 @@ module thermal_force_settings_mod
         ! that GORILLA writes; density_cm3 and temperature_ev are then unused)
         character(len=32) :: background_profile = 'linear'
         character(len=256) :: profile_dir = '.'
+        ! tokamak driver with background_profile = 'flux': background ion flow
+        ! and heat flux. 'none': ions at rest, classical heat flux only.
+        ! 'pfirsch_schlueter': diamagnetic flow plus the Pfirsch-Schlueter
+        ! parallel flow and heat flux of Homma et al. 2016 (NF 56, 036009,
+        ! Eqs. 12, 16, 17); needs an axisymmetric field and no electric field
+        character(len=32) :: background_flows = 'none'
         ! test species
         real(dp) :: test_mass_amu = 183.84_dp
         real(dp) :: test_charge_number = 3.0_dp
@@ -88,7 +94,7 @@ subroutine load_thermal_force_inp(inp)
     real(dp) :: test_temperature_ev, test_temperature_par_ev, test_temperature_perp_ev, test_drift_cm_s(3)
     real(dp) :: start_x_cm(3), dt_coll_over_tau_s, output_times(max_output_times)
     logical :: boole_gyration, boole_control_run, boole_collision_shift
-    character(len=32) :: background_profile
+    character(len=32) :: background_profile, background_flows
     character(len=256) :: profile_dir
     integer :: n_particles, seed, unit, n_trajectories
     character(len=256) :: output_file, trajectory_file
@@ -100,7 +106,8 @@ subroutine load_thermal_force_inp(inp)
         test_temperature_ev, test_temperature_par_ev, test_temperature_perp_ev, test_drift_cm_s, &
         start_x_cm, dt_coll_over_tau_s, output_time_unit, output_times, boole_gyration, &
         boole_control_run, n_particles, seed, output_file, orbit_model, n_trajectories, &
-        trajectory_dt_gyro, trajectory_file, boole_collision_shift, background_profile, profile_dir
+        trajectory_dt_gyro, trajectory_file, boole_collision_shift, background_profile, profile_dir, &
+        background_flows
 
     ! defaults from the type
     driver = inp%driver; test_mass_amu = inp%test_mass_amu; test_charge_number = inp%test_charge_number
@@ -119,6 +126,7 @@ subroutine load_thermal_force_inp(inp)
     trajectory_dt_gyro = inp%trajectory_dt_gyro; trajectory_file = inp%trajectory_file
     boole_collision_shift = inp%boole_collision_shift
     background_profile = inp%background_profile; profile_dir = inp%profile_dir
+    background_flows = inp%background_flows
 
     open(newunit=unit, file='thermal_force.inp', status='old', action='read')
     read(unit, nml=thermal_force_nml)
@@ -140,6 +148,7 @@ subroutine load_thermal_force_inp(inp)
     inp%trajectory_dt_gyro = trajectory_dt_gyro; inp%trajectory_file = trajectory_file
     inp%boole_collision_shift = boole_collision_shift
     inp%background_profile = background_profile; inp%profile_dir = profile_dir
+    inp%background_flows = background_flows
 
     call check_input(inp)
     print *, 'GORILLA_APPLETS: Loaded input data from thermal_force.inp'
@@ -166,6 +175,17 @@ subroutine check_input(inp)
         end select
     case default
         call input_error('driver must be ''velocity'', ''slab'' or ''tokamak''')
+    end select
+    select case (trim(inp%background_flows))
+    case ('none')
+    case ('pfirsch_schlueter')
+        if (trim(inp%driver) /= 'tokamak' .or. trim(inp%background_profile) /= 'flux') &
+            call input_error('background_flows = ''pfirsch_schlueter'' requires driver = ''tokamak'' and &
+                             &background_profile = ''flux''')
+        if (any(inp%flow_cm_s /= 0.0_dp)) &
+            call input_error('background_flows = ''pfirsch_schlueter'': flow_cm_s must be zero')
+    case default
+        call input_error('background_flows must be ''none'' or ''pfirsch_schlueter''')
     end select
     select case (trim(inp%orbit_model))
     case ('guiding_centre', 'full_orbit')

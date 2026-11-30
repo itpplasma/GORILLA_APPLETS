@@ -26,7 +26,10 @@ module thermal_force_mod
 ! GORILLA's pusher integrates the orbit. The background temperature is linear
 ! in R and Z, T = T_0 + grad T . (x - start_x_cm) ('linear'), or given on
 ! flux surfaces, T_i(s), n_i(s) ('flux', profile_data_mod); at a collision the
-! flux profiles are expanded linearly about the guiding centre.
+! flux profiles are expanded linearly about the guiding centre. With
+! background_flows = 'pfirsch_schlueter' the background ions also carry the
+! diamagnetic and Pfirsch-Schlueter flows and the Pfirsch-Schlueter heat flux
+! (homma_ps_background, <B^2> from thermal_force_flux_average_mod).
 !
 ! With boole_control_run the same ions are also followed with grad T = 0 and
 ! the same random numbers; the paired difference isolates the thermal force.
@@ -39,7 +42,7 @@ module thermal_force_mod
     use, intrinsic :: iso_fortran_env, only: dp => real64, int64
     use homma_collision_mod, only: homma_units_t, homma_linear_profile_t, homma_local_t, &
                                    homma_local_at, homma_kick, homma_perp_basis, homma_gc_step, &
-                                   homma_at_guiding_centre, homma_at_gyro_orbit
+                                   homma_at_guiding_centre, homma_at_gyro_orbit, homma_ps_background
     use thermal_force_settings_mod, only: thermal_force_input_t, load_thermal_force_inp
     use collis_ions, only: getran
     use utils_parallelised_particle_pushing_mod, only: initialise_seed_for_marker
@@ -50,6 +53,11 @@ module thermal_force_mod
     private
 
     real(dp), parameter :: amu_g = 1.66053906660e-24_dp     ! CODATA 2018
+    ! <B^2> table for the Pfirsch-Schlueter background: number of flux
+    ! surfaces, field-line mode of GORILLA (as fluxtv_mod), output file
+    integer, parameter :: n_surfaces_b2 = 64
+    real(dp), parameter :: field_line_bmod_multiplier = 1.0e5_dp
+    character(len=*), parameter :: b2_average_file = 'thermal_force_b2_average.dat'
 
     ! Velocity moments accumulated per output time
     integer, parameter :: q_vx = 1, q_vy = 2, q_vz = 3, q_vpar = 4, q_vpar2 = 5, q_vperp2 = 6, q_v4 = 7
@@ -422,19 +430,70 @@ subroutine initialize_gorilla_for_test_ion(inp)
     use tetra_physics_poly_precomp_mod, only: make_precomp_poly
     use gorilla_settings_mod, only: coord_system
     use profile_data_mod, only: load_profiles
+    use thermal_force_flux_average_mod, only: tabulate_b2_flux_average, write_b2_flux_average
 
     type(thermal_force_input_t), intent(in) :: inp
 
     if (coord_system /= 1) error stop 'thermal force: driver tokamak needs coord_system = 1 (R, phi, Z) in gorilla.inp'
-    call initialize_gorilla()
+    if (trim(inp%background_flows) == 'pfirsch_schlueter') then
+        call check_pfirsch_schlueter_field()
+        ! mesh, then <B^2>(s) from field lines (field-line mode), then the
+        ! physics of the mesh for guiding-centre orbits
+        call initialize_gorilla(1)
+        call load_profiles(trim(inp%profile_dir), 'flux_functions.dat')
+        call check_no_radial_electric_field()
+        call initialize_gorilla(2, 0, field_line_bmod_multiplier)
+        call tabulate_b2_flux_average(n_surfaces_b2, field_line_bmod_multiplier)
+        call write_b2_flux_average(b2_average_file)
+        call initialize_gorilla(2)
+    else
+        call initialize_gorilla()
+        ! flux-surface profiles on GORILLA's own flux mapping (written by the field)
+        if (trim(inp%background_profile) == 'flux') call load_profiles(trim(inp%profile_dir), 'flux_functions.dat')
+    end if
     particle_mass = inp%test_mass_amu*amu_g
     particle_charge = inp%test_charge_number*echarge
     cm_over_e = clight*particle_mass/particle_charge
     call make_precomp_poly()
-    ! flux-surface profiles on GORILLA's own flux mapping (written by the field)
-    if (trim(inp%background_profile) == 'flux') call load_profiles(trim(inp%profile_dir), 'flux_functions.dat')
 
 end subroutine initialize_gorilla_for_test_ion
+
+subroutine check_pfirsch_schlueter_field()
+
+    ! The Pfirsch-Schlueter background (Homma 2016 Eqs. 16, 17) assumes an
+    ! axisymmetric field without electrostatic field: stop otherwise.
+
+    use gorilla_settings_mod, only: eps_Phi, boole_axi_noise_vector_pot, boole_axi_noise_elec_pot, &
+                                    boole_non_axi_noise_vector_pot, boole_strong_electric_field, &
+                                    boole_pert_from_mephit, boole_helical_pert
+    use tetra_grid_settings_mod, only: helical_pert_file_analytic_circ
+
+    if (eps_Phi /= 0.0_dp .or. boole_axi_noise_elec_pot .or. boole_strong_electric_field) &
+        error stop 'thermal force: background_flows = ''pfirsch_schlueter'' assumes no electric field ' // &
+                   '(Homma 2016 assumption 6): set eps_Phi = 0 and switch off electric noise and strong-field terms'
+    if (boole_axi_noise_vector_pot .or. boole_non_axi_noise_vector_pot .or. boole_pert_from_mephit .or. &
+        boole_helical_pert .or. len_trim(helical_pert_file_analytic_circ) > 0) &
+        error stop 'thermal force: background_flows = ''pfirsch_schlueter'' needs an axisymmetric field ' // &
+                   'without noise or perturbations'
+
+end subroutine check_pfirsch_schlueter_field
+
+subroutine check_no_radial_electric_field()
+
+    ! Er.dat of the flux profiles must vanish (Homma 2016 assumption 6).
+
+    use profile_data_mod, only: eval_profiles, profile_values_t
+
+    type(profile_values_t) :: pv
+    integer :: i
+
+    do i = 0, 1000
+        call eval_profiles(real(i, dp)/1000.0_dp, pv)
+        if (pv%dPhi0_ds /= 0.0_dp) error stop 'thermal force: background_flows = ''pfirsch_schlueter'' ' // &
+            'assumes no electric field (Homma 2016 assumption 6), but Er.dat is not zero'
+    end do
+
+end subroutine check_no_radial_electric_field
 
 subroutine tokamak_field(x, ind_tetr, b_field)
 
@@ -650,6 +709,7 @@ contains
             prof = su%prof_gradient
         end if
         if (r == 2) prof%grad_t = 0.0_dp
+        if (trim(inp%background_flows) == 'pfirsch_schlueter') call add_ps_background(prof, b_field, s_val)
         ! local physical frame (R, 0, Z): the profile depends on R and Z only
         x_local = [s%x(1), 0.0_dp, s%x(3)]
         call homma_gc_step(su%units, su%m_a, su%q_a, prof, b_field, background_at, x_local, s%vpar, s%vperp, &
@@ -666,6 +726,26 @@ contains
         end if
 
     end subroutine collide
+
+    subroutine add_ps_background(prof, b_field, s_val)
+
+        ! Diamagnetic and Pfirsch-Schlueter flow, Pfirsch-Schlueter heat flux
+        ! at the guiding centre, from the local gradients of prof (the control
+        ! run has grad T = 0, hence no temperature-gradient parts), in the
+        ! local frame (R, phi, Z) where e_phi = (0, 1, 0).
+
+        use thermal_force_flux_average_mod, only: b2_flux_average
+
+        type(homma_linear_profile_t), intent(inout) :: prof
+        real(dp), intent(in) :: b_field(3), s_val
+        real(dp) :: flow(3), q_par(3)
+
+        call homma_ps_background(su%units, prof%bg0, prof%grad_n, prof%grad_t, b_field, &
+                                 [0.0_dp, 1.0_dp, 0.0_dp], b2_flux_average(s_val), flow, q_par)
+        prof%bg0%flow = prof%bg0%flow + flow
+        prof%heat_flux_add = q_par
+
+    end subroutine add_ps_background
 
     subroutine push_all(h)
 
@@ -876,6 +956,8 @@ subroutine write_slab_output(inp, su, sums, fails, n_lost)
     end if
     write(unit, '(a,a)') '# collision_background_at: ', trim(inp%collision_background_at)
     write(unit, '(a,a)') '# heat_flux_model: ', trim(inp%heat_flux_model)
+    if (trim(inp%driver) == 'tokamak') write(unit, '(a,a,a,a)') '# background_profile: ', &
+        trim(inp%background_profile), ', background_flows: ', trim(inp%background_flows)
     write(unit, '(a,3es24.16)') '# grad_temperature_ev_cm: ', inp%grad_temperature_ev_cm
     write(unit, '(a,es24.16,a,es24.16)') '# test_mass_amu: ', inp%test_mass_amu, ', test_charge_number: ', &
         inp%test_charge_number

@@ -62,12 +62,15 @@ module homma_collision_mod
     ! Background linear in space: T(x) = bg0%temperature + grad_t.(x - x0),
     ! n(x) = bg0%density + grad_n.(x - x0), other quantities uniform. Used for
     ! the benchmark profiles and as the local expansion of flux-surface
-    ! profiles about a guiding centre. The heat flux uses the local T and n.
+    ! profiles about a guiding centre. The heat flux uses the local T and n;
+    ! heat_flux_add (uniform, e.g. the Pfirsch-Schlueter part from
+    ! homma_ps_background) is added to it.
     type, public :: homma_linear_profile_t
         type(homma_background_t) :: bg0
         real(dp) :: x0(3) = 0.0_dp
         real(dp) :: grad_t(3) = 0.0_dp          ! energy per length
         real(dp) :: grad_n(3) = 0.0_dp          ! density per length
+        real(dp) :: heat_flux_add(3) = 0.0_dp   ! energy flux
         logical :: heat_flux = .true.           ! .false.: Maxwellian operator only
     end type homma_linear_profile_t
 
@@ -77,7 +80,7 @@ module homma_collision_mod
 
     public :: homma_heat_flux, homma_local_setup, homma_kernel_scalars, homma_kernel_dimensionless
     public :: homma_coefficients_split, homma_coefficients, homma_cholesky, homma_kick
-    public :: homma_local_at, homma_perp_basis, homma_gc_step
+    public :: homma_local_at, homma_perp_basis, homma_gc_step, homma_ps_background
     public :: homma_n_series, homma_r_series
 
 contains
@@ -314,10 +317,56 @@ pure subroutine homma_local_at(units, test_mass, test_charge, prof, x, b_field, 
         return
     end if
     q = 0.0_dp
-    if (prof%heat_flux) q = homma_heat_flux(units, bg, prof%grad_t, b_field)
+    if (prof%heat_flux) q = homma_heat_flux(units, bg, prof%grad_t, b_field) + prof%heat_flux_add
     call homma_local_setup(units, test_mass, test_charge, bg, q, loc)
 
 end subroutine homma_local_at
+
+pure subroutine homma_ps_background(units, bg, grad_n, grad_t, b_field, e_phi, b2_average, flow, q_par)
+
+    ! Background ion flow and parallel heat flux in an axisymmetric torus with
+    ! n(psi), T(psi), B = I grad phi + grad phi x grad psi (Homma et al. 2016,
+    ! Nucl. Fusion 56, 036009, Eqs. 12, 16, 17):
+    !   flow  = B x grad p/(n e B^2)                         diamagnetic
+    !         - (I/(n e B)) dp/dpsi (1 - B^2/<B^2>) b         Pfirsch-Schlueter
+    !   q_par = -(5 p I/(2 e B)) dT/dpsi (1 - B^2/<B^2>) b    Pfirsch-Schlueter
+    ! The perpendicular heat flux is the kappa_wedge term of homma_heat_flux.
+    ! I d/dpsi is written without psi, I df/dpsi = B_phi (e_phi x grad f).B_p/B_p^2
+    ! with B_p = B - B_phi e_phi, so the sign convention of psi does not enter.
+    ! Assumptions (Homma 2016 Sec. 2.1): steady state, no sources, ions in the
+    ! Pfirsch-Schlueter regime, <B.u> = <B.q> = 0 (no net parallel flow or heat
+    ! flux), no electrostatic field. With e = bg%charge, p = n T; Gaussian
+    ! units carry 1/k_lorentz = c. grad_n, grad_t: gradients of the background
+    ! density and temperature (energy), perpendicular to the flux surface;
+    ! e_phi: unit toroidal vector; b2_average: <B^2> on the flux surface.
+    ! On the magnetic axis (B_p = 0) the Pfirsch-Schlueter parts vanish.
+
+    type(homma_units_t), intent(in) :: units
+    type(homma_background_t), intent(in) :: bg
+    real(dp), intent(in) :: grad_n(3), grad_t(3), b_field(3), e_phi(3), b2_average
+    real(dp), intent(out) :: flow(3), q_par(3)
+    real(dp) :: b2, b_abs, b_hat(3), b_phi, b_pol(3), bp2, grad_p(3), ps_factor, i_dp_dpsi, i_dt_dpsi, e_k
+
+    b2 = dot_product(b_field, b_field)
+    b_abs = sqrt(b2)
+    b_hat = b_field/b_abs
+    e_k = units%k_lorentz*bg%charge
+    grad_p = bg%temperature*grad_n + bg%density*grad_t
+
+    flow = cross(b_field, grad_p)/(e_k*bg%density*b2)
+    q_par = 0.0_dp
+
+    b_phi = dot_product(b_field, e_phi)
+    b_pol = b_field - b_phi*e_phi
+    bp2 = dot_product(b_pol, b_pol)
+    if (bp2 <= epsilon(1.0_dp)*b2) return
+    ps_factor = 1.0_dp - b2/b2_average
+    i_dp_dpsi = b_phi*dot_product(cross(e_phi, grad_p), b_pol)/bp2
+    i_dt_dpsi = b_phi*dot_product(cross(e_phi, grad_t), b_pol)/bp2
+    flow = flow - i_dp_dpsi/(e_k*bg%density*b_abs)*ps_factor*b_hat
+    q_par = -2.5_dp*bg%density*bg%temperature*i_dt_dpsi/(e_k*b_abs)*ps_factor*b_hat
+
+end subroutine homma_ps_background
 
 pure subroutine homma_perp_basis(b_hat, e1, e2)
 

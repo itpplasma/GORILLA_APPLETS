@@ -2,3 +2,4 @@ flux_functions.dat
 thermal_force_tokamak_flux.csv
 *.log
 run/
+thermal_force_b2_average.dat

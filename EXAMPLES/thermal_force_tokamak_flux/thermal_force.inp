@@ -8,6 +8,7 @@
  driver = 'tokamak' ,
  background_profile = 'flux' ,
  profile_dir = 'profiles' ,
+ background_flows = 'none' ,              ! or 'pfirsch_schlueter' (Homma 2016 Eqs. 12, 16, 17)
  orbit_model = 'guiding_centre' ,
  boole_collision_shift = .true. ,
  collision_background_at = 'gyro_orbit' ,
