@@ -343,15 +343,17 @@ subroutine init_vertex_density_position_distribution(xmin, xmax)
     !(init_distribution_3d, sample_array_3d). Normalisation and rejection bound are set exactly from
     !the vertex data instead of the Monte Carlo estimates of init_distribution_3d: n and R are linear on
     !every triangle, so int n R dA = A/12 (sum n_i R_i + sum n_i sum R_i), and max(n) max(R) bounds n R.
+    !With in%marker_loading_psi_max < 1 the pdf is zero where psi_N > marker_loading_psi_max; psi_N (from the
+    !linear A_phi) is linear on every triangle as well, so the triangles are clipped exactly at that level.
 
     use gorilla_applets_types_mod, only: in, start
     use gorilla_settings_mod, only: coord_system
     use constants, only: pi
     use marker_distribution_mod, only: init_distribution_3d
-    use vertex_data_mod, only: n_triangles_2d, triangles_2d, R_2d, Z_2d, n_2d
+    use vertex_data_mod, only: n_triangles_2d, triangles_2d, R_2d, Z_2d, n_2d, A_phi_2d
 
     real(dp), intent(in) :: xmin(3), xmax(3)
-    real(dp) :: integral, area
+    real(dp) :: integral, integral_full
     integer :: k
     integer, dimension(3) :: v
 
@@ -367,13 +369,16 @@ subroutine init_vertex_density_position_distribution(xmin, xmax)
     call init_distribution_3d(start%dist_position, pdf_vertex_density_position, xmin, xmax, n_probe=1)
 
     integral = 0.0_dp
+    integral_full = 0.0_dp
     do k = 1, n_triangles_2d
         v = triangles_2d(:,k)
-        area = 0.5_dp*abs((R_2d(v(2))-R_2d(v(1)))*(Z_2d(v(3))-Z_2d(v(1))) - &
-                          (R_2d(v(3))-R_2d(v(1)))*(Z_2d(v(2))-Z_2d(v(1))))
-        integral = integral + area/12.0_dp*(sum(n_2d(v)*R_2d(v)) + sum(n_2d(v))*sum(R_2d(v)))
+        integral_full = integral_full + triangle_nr_integral(R_2d(v), Z_2d(v), n_2d(v))
+        integral = integral + clipped_triangle_nr_integral(R_2d(v), Z_2d(v), n_2d(v), &
+                                                           normalised_poloidal_flux(A_phi_2d(v)), in%marker_loading_psi_max)
     enddo
     start%dist_position%normalization = (xmax(2) - xmin(2))*integral
+    if (in%marker_loading_psi_max.lt.1.0_dp) print*, 'Markers loaded only for psi_N <= ', in%marker_loading_psi_max, &
+        ': fraction of the particles in the mesh = ', integral/integral_full
     start%dist_position%pdf_max = maxval(n_2d)*maxval(R_2d)
 
     print*, 'Markers loaded from the local Maxwellian of the vertex data: particles in the mesh = ', &
@@ -382,33 +387,85 @@ subroutine init_vertex_density_position_distribution(xmin, xmax)
 
 end subroutine init_vertex_density_position_distribution
 
+pure function triangle_nr_integral(r, z, n) result(val)
+
+    !int n R dR dZ over a triangle with n, R linear: A/12 (sum n_i R_i + sum n_i sum R_i)
+
+    real(dp), dimension(3), intent(in) :: r, z, n
+    real(dp) :: val
+
+    val = 0.5_dp*abs((r(2)-r(1))*(z(3)-z(1)) - (r(3)-r(1))*(z(2)-z(1)))/12.0_dp*(sum(n*r) + sum(n)*sum(r))
+
+end function triangle_nr_integral
+
+pure function clipped_triangle_nr_integral(r, z, n, s, s_max) result(val)
+
+    !int n R dR dZ over the part of a triangle where the linear function s <= s_max: the triangle is clipped
+    !against the half-plane (Sutherland-Hodgman, at most 4 vertices), n, R, Z interpolated linearly on the
+    !cut edges, and the polygon is fan-triangulated
+
+    real(dp), dimension(3), intent(in) :: r, z, n, s
+    real(dp), intent(in) :: s_max
+    real(dp) :: val, t
+    real(dp), dimension(4) :: pr, pz, pn
+    integer :: i, j, np
+
+    val = 0.0_dp
+    if (all(s.le.s_max)) then
+        val = triangle_nr_integral(r, z, n)
+        return
+    endif
+    if (all(s.gt.s_max)) return
+    np = 0
+    do i = 1, 3
+        j = mod(i, 3) + 1
+        if (s(i).le.s_max) then
+            np = np + 1
+            pr(np) = r(i); pz(np) = z(i); pn(np) = n(i)
+        endif
+        if ((s(i).le.s_max).neqv.(s(j).le.s_max)) then
+            t = (s_max - s(i))/(s(j) - s(i))
+            np = np + 1
+            pr(np) = r(i) + t*(r(j) - r(i)); pz(np) = z(i) + t*(z(j) - z(i)); pn(np) = n(i) + t*(n(j) - n(i))
+        endif
+    enddo
+    do i = 2, np - 1
+        val = val + triangle_nr_integral([pr(1), pr(i), pr(i+1)], [pz(1), pz(i), pz(i+1)], [pn(1), pn(i), pn(i+1)])
+    enddo
+
+end function clipped_triangle_nr_integral
+
 function pdf_vertex_density_position(x) result(val)
 
-    !Unnormalised marker position pdf n(R,Z) R at x = (R, phi, Z); 0 outside the mesh
+    !Unnormalised marker position pdf n(R,Z) R at x = (R, phi, Z); 0 outside the mesh and where
+    !psi_N > in%marker_loading_psi_max
+
+    use gorilla_applets_types_mod, only: in
 
     real(dp), intent(in) :: x(:)
     real(dp) :: val
-    real(dp) :: dens, temp_i
+    real(dp) :: dens, temp_i, temp_e, psi_n
     logical :: found
 
-    call vertex_profiles_at(x(1:3), dens, temp_i, found)
+    call vertex_profiles_at(x(1:3), dens, temp_i, found, temp_e, psi_n)
     val = 0.0_dp
-    if (found) val = max(dens, 0.0_dp)*x(1)
+    if (found.and.(psi_n.le.in%marker_loading_psi_max)) val = max(dens, 0.0_dp)*x(1)
 
 end function pdf_vertex_density_position
 
-subroutine vertex_profiles_at(x, dens, temp_i, found, temp_e_out)
+subroutine vertex_profiles_at(x, dens, temp_i, found, temp_e_out, psi_n_out)
 
-    !Density [cm^-3], ion temperature [eV] and optionally electron temperature [eV] of the vertex data
-    !at x = (R, phi, Z); found = .false. outside the mesh
+    !Density [cm^-3], ion temperature [eV] and optionally electron temperature [eV] and normalised poloidal
+    !flux (linear A_phi of the tetrahedron) of the vertex data at x = (R, phi, Z); found = .false. outside the mesh
 
     use find_tetra_mod, only: find_tetra
     use vertex_data_mod, only: vertex_data_profiles
+    use tetra_physics_mod, only: tetra_physics
 
     real(dp), intent(in) :: x(3)
     real(dp), intent(out) :: dens, temp_i
     logical, intent(out) :: found
-    real(dp), intent(out), optional :: temp_e_out
+    real(dp), intent(out), optional :: temp_e_out, psi_n_out
     real(dp) :: x_local(3), temp_e
     integer :: ind_tetr, iface
 
@@ -420,6 +477,11 @@ subroutine vertex_profiles_at(x, dens, temp_i, found, temp_e_out)
     temp_e = 0.0_dp
     if (found) call vertex_data_profiles(ind_tetr, x(1), x(3), dens, temp_i, temp_e)
     if (present(temp_e_out)) temp_e_out = temp_e
+    if (present(psi_n_out)) then
+        psi_n_out = huge(1.0_dp)
+        if (found) psi_n_out = normalised_poloidal_flux(tetra_physics(ind_tetr)%Aphi1 + &
+                                                        sum(tetra_physics(ind_tetr)%gAphi*(x - tetra_physics(ind_tetr)%x1)))
+    endif
 
 end subroutine vertex_profiles_at
 

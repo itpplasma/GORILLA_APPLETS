@@ -62,6 +62,7 @@ subroutine read_helical_core_inp_into_type
     logical :: boole_delta_f_restoring = .false.
     integer :: n_restoring_psi_bins = 30, n_restoring_theta_bins = 16, restoring_min_markers = 50
     real(dp) :: restoring_max_condition = 1.0d8
+    real(dp) :: marker_loading_psi_max = 1.0d10
     integer :: i_integrator_type, seed_option, n_species, n_time_slices !i_integrator_type, seed_option: read for compatibility with existing input files, unused
     real(dp) :: flux_threshold_for_elimination, beam_density_fraction, reservoir_min_volume_fraction, &
                 background_temperature_eV, reservoir_capacity_flow, reservoir_capacity_temperature
@@ -80,7 +81,7 @@ subroutine read_helical_core_inp_into_type
     & boole_profiles_from_vertex_data, boole_write_marker_weights, boole_load_local_maxwellian, &
     & boole_delta_f_time_dependent, boole_delta_f_second_weight, delta_f_burn_in_time, boole_delta_f_exact_source, &
     & boole_delta_f_restoring, n_restoring_psi_bins, n_restoring_theta_bins, restoring_min_markers, &
-    & restoring_max_condition
+    & restoring_max_condition, marker_loading_psi_max
 
     !optional keys keep their input_t defaults when absent from the file
     n_time_slices = in%n_time_slices
@@ -126,6 +127,11 @@ subroutine read_helical_core_inp_into_type
     in%boole_delta_f = boole_delta_f
     in%boole_profiles_from_vertex_data = boole_profiles_from_vertex_data
     in%boole_load_local_maxwellian = boole_load_local_maxwellian
+    in%marker_loading_psi_max = marker_loading_psi_max
+    if ((marker_loading_psi_max.lt.1.0_dp).and..not.boole_load_local_maxwellian) then
+        print*, 'Error: marker_loading_psi_max < 1 requires boole_load_local_maxwellian'
+        stop
+    endif
     boole_marker_weights_output = boole_write_marker_weights
     in%n_time_slices = n_time_slices
     in%boole_unidirectional_beam = boole_unidirectional_beam

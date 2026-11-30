@@ -45,6 +45,8 @@ module delta_f_restoring_mod
     !$omp threadprivate(given_thr)
 
     real(dp) :: maxwell_hx2 = 0.0_dp, maxwell_s2x2 = 0.0_dp      !<H x^2>_M and <s_2 x^2>_M
+    !per-bin diagnostics, one block per slice in delta_f_restoring_bins.dat (written by compute_restoring_coefficients)
+    integer :: bins_unit = -1
 
     public :: setup_restoring, restoring_shapes, restoring_rate, compute_restoring_coefficients, &
               add_kick_to_losses, write_restoring_diagnostics
@@ -105,6 +107,12 @@ subroutine setup_restoring(n_markers)
 
     print*, 'delta-f restoring: ', n_rest_psi, ' x ', n_rest_theta, ' conservation bins; <H x^2>_M = ', maxwell_hx2, &
             ', <s_2 x^2>_M = ', maxwell_s2x2
+
+    open(newunit=bins_unit, file='delta_f_restoring_bins.dat', status='replace')
+    write(bins_unit, '(a)') '# per slice and conservation bin (ip: psi_N ring, psi_N in [(ip-1)/n_psi, ip/n_psi); ' // &
+        'it: poloidal sector, theta in [-pi + 2pi(it-1)/n_theta, ...) about the magnetic axis)'
+    write(bins_unit, '(a)') '# slice time ip it n_markers N_b=sum(base*(1-w1)) P_df=sum(base*w*m*vpar) ' // &
+        'E_df=sum(base*w*m*v^2/2) dp_lost dE_lost status(1 exact, 2 fallback, 3 empty with losses, 0 empty)'
 
 end subroutine setup_restoring
 
@@ -195,10 +203,12 @@ pure subroutine add_kick_to_losses(loss, ind_tetr, weight, mass, vpar0, vperp0, 
 end subroutine add_kick_to_losses
 
 ! ====================================================================
-subroutine compute_restoring_coefficients(dt_slice, species, base, w1)
+subroutine compute_restoring_coefficients(dt_slice, species, base, w1, w, i_slice)
 !
 ! Coefficients c_k of every bin from the losses of the last slice (rest_loss, then reset).
-! base(n): physical particles per marker, w1(n): second weight (0 without it).
+! base(n): physical particles per marker, w1(n): second weight (0 without it), w(n): delta-f weight.
+! Writes one line per bin of slice i_slice to delta_f_restoring_bins.dat: marker count, N_b, delta-f momentum
+! and energy content of the bin, the losses of the slice, and how the coefficients were obtained.
 !
     use gorilla_applets_types_mod, only: start
     use vertex_data_mod, only: vertex_data_profiles
@@ -206,22 +216,27 @@ subroutine compute_restoring_coefficients(dt_slice, species, base, w1)
 
     real(dp), intent(in) :: dt_slice
     integer, intent(in) :: species
-    real(dp), dimension(:), intent(in) :: base, w1
+    real(dp), dimension(:), intent(in) :: base, w1, w
+    integer, intent(in) :: i_slice
 
     real(dp), dimension(:,:,:), allocatable :: m_mat
-    real(dp), dimension(:), allocatable :: n_b, t_b
-    integer, dimension(:), allocatable :: cnt
+    real(dp), dimension(:), allocatable :: n_b, t_b, p_df, e_df
+    integer, dimension(:), allocatable :: cnt, status
     real(dp), dimension(3) :: s, mu, rhs, c
     real(dp) :: mass, vpar, vperp, v, dens, temp_i, temp_e, temp, a, vth
     integer :: n, b, k, l, ind
     logical :: ok
 
     mass = start%particle_mass(species)
-    allocate(m_mat(3, 3, n_rest_bins), n_b(n_rest_bins), t_b(n_rest_bins), cnt(n_rest_bins))
+    allocate(m_mat(3, 3, n_rest_bins), n_b(n_rest_bins), t_b(n_rest_bins), cnt(n_rest_bins), &
+             p_df(n_rest_bins), e_df(n_rest_bins), status(n_rest_bins))
     m_mat = 0.0_dp
     n_b = 0.0_dp
     t_b = 0.0_dp
+    p_df = 0.0_dp
+    e_df = 0.0_dp
     cnt = 0
+    status = 0
 
     do n = 1, size(marker_tetr)
         ind = marker_tetr(n)
@@ -244,6 +259,8 @@ subroutine compute_restoring_coefficients(dt_slice, species, base, w1)
         n_b(b) = n_b(b) + a
         t_b(b) = t_b(b) + a*temp
         cnt(b) = cnt(b) + 1
+        p_df(b) = p_df(b) + base(n)*w(n)*mass*vpar
+        e_df(b) = e_df(b) + base(n)*w(n)*0.5_dp*mass*v**2
     enddo
 
     n_rest_exact = 0
@@ -253,13 +270,17 @@ subroutine compute_restoring_coefficients(dt_slice, species, base, w1)
         rhs = [0.0_dp, -rest_loss(1, b), -rest_loss(2, b)]/dt_slice
         if ((cnt(b).eq.0).or.(n_b(b).le.0.0_dp)) then
             rest_coef(:, b) = 0.0_dp
-            if (any(rest_loss(:, b).ne.0.0_dp)) n_rest_empty = n_rest_empty + 1
+            if (any(rest_loss(:, b).ne.0.0_dp)) then
+                n_rest_empty = n_rest_empty + 1
+                status(b) = 3
+            endif
             cycle
         endif
         ok = .false.
         if (cnt(b).ge.rest_min_markers) call solve_scaled_3x3(m_mat(:, :, b), rhs, rest_max_condition, c, ok)
         if (ok) then
             n_rest_exact = n_rest_exact + 1
+            status(b) = 1
         else
             !Wang/Lin: analytic Maxwellian moments of the shapes, momentum and energy only
             temp = t_b(b)/n_b(b)
@@ -268,9 +289,15 @@ subroutine compute_restoring_coefficients(dt_slice, species, base, w1)
             c(2) = rhs(3)/(n_b(b)*0.5_dp*mass*vth**2*maxwell_s2x2)
             c(3) = 0.0_dp
             n_rest_fallback = n_rest_fallback + 1
+            status(b) = 2
         endif
         rest_coef(:, b) = c
     enddo
+    do b = 1, n_rest_bins
+        write(bins_unit, '(i6, es16.7, 3i6, 5es16.7, i3)') i_slice, i_slice*dt_slice, (b - 1)/n_rest_theta + 1, &
+            mod(b - 1, n_rest_theta) + 1, cnt(b), n_b(b), p_df(b), e_df(b), rest_loss(1, b), rest_loss(2, b), status(b)
+    enddo
+    flush(bins_unit)
     rest_loss = 0.0_dp
 
 end subroutine compute_restoring_coefficients

@@ -123,7 +123,7 @@ subroutine calc_helical_core
             base_w = real(weights%original(:, 1), dp)
             w1_use = 0.0_dp
             if (allocated(w1_td)) w1_use = w1_td
-            call compute_restoring_coefficients(start%t(1), 1, base_w, w1_use)
+            call compute_restoring_coefficients(start%t(1), 1, base_w, w1_use, w_td, i_slice)
             call write_restoring_diagnostics(restoring_unit, i_slice, i_slice*start%t(1), dp_tot, de_tot, dp_abs)
             rest_given = 0.0_dp
             print*, 'slice ', i_slice, ': restoring bins exact/fallback/empty = ', n_rest_exact, n_rest_fallback, &
