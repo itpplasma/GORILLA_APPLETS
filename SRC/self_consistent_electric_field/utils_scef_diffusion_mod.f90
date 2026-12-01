@@ -32,6 +32,7 @@ subroutine calc_diffusion_coefficients(species)
                                             set_rest_of_individual_particle_specifications, allocate_weights, &
                                             init_marker_distributions
     use utils_scef_particle_pushing_mod, only: parallelised_particle_pushing
+    use scef_target_profiles_mod, only: target_temperature, rad_from_s
 
     integer, intent(in) :: species
 
@@ -39,6 +40,8 @@ subroutine calc_diffusion_coefficients(species)
     real(dp) :: extrapolation_factor, A, B, offset, tau_calibration, v0, v_max, weights_before_redistribution
     real(dp) :: standard_deviation, dummy
     integer :: pass, quality_unit, series_unit, i0, mid, n_lost, iq
+    real(dp) :: sigma_A_target, s_cal
+    integer :: k_wall
     real(dp) :: cell_size, tau_new, tau_cap, mean_x, std_x, skewness, kurtosis, A_end, sigma_A_end, B_end, sigma_B_end, &
                 offset_A, A_half1, A_half2, rms_residual, n_coll
     real(dp), dimension(5) :: q
@@ -100,6 +103,14 @@ subroutine calc_diffusion_coefficients(species)
 
     ns_first = 2
     ns_last = grid_size(1)
+    !With the ghost layer the walk uses A and B only inside the wall, and the smoothing of the measured drift reaches
+    !about two smoothing widths beyond it: surfaces further out are not calibrated (constant continuation, biased)
+    if (in%rw_ghost_layer_width.gt.0.0_dp) then
+        k_wall = minloc(abs(g%s_vertices - (1.0_dp - in%rw_ghost_layer_width)**2), 1)
+        k_wall = min(max(k_wall, 3), grid_size(1))
+        s_cal = g%s_vertices(k_wall) + 2.0_dp*max(in%drift_smoothing_width, g%s_vertices(k_wall+1) - g%s_vertices(k_wall))
+        ns_last = min(grid_size(1), count(g%s_vertices(1:grid_size(1)).le.s_cal + 1.0d-12))
+    endif
     if (in%diffusion_scan_s0.gt.0.0_dp) then
         ns_first = minloc(abs(g%s_vertices(2:grid_size(1))-in%diffusion_scan_s0), dim=1) + 1
         ns_last = ns_first
@@ -183,9 +194,18 @@ subroutine calc_diffusion_coefficients(species)
         std_x = sqrt(sum((x_end-mean_x)**2)/(s%n_particles-1))
         sigma_A_end = std_x/sqrt(dble(s%n_particles))/start%t(species)
 
-        if ((pass.eq.2).or.(in%diffusion_sigma_A_target.le.0.0_dp)) exit
-        if (sigma_A_end.le.in%diffusion_sigma_A_target) exit
-        tau_new = start%t(species)*(sigma_A_end/in%diffusion_sigma_A_target)**2
+        !Target of sigma_A: fixed (diffusion_sigma_A_target) or per surface (diffusion_sigma_dphi_target): the walk's
+        !zero-flux density shape has n'/n = (A - dB/ds)/B per unit s, so sigma_A/B * ds/d(r/a) * T_e/e is the
+        !equivalent error of dPhi/d(r/a); the same target everywhere gives the same E_r-equivalent noise
+        sigma_A_target = in%diffusion_sigma_A_target
+        if (in%diffusion_sigma_dphi_target.gt.0.0_dp) then
+            sigma_A_target = -1.0_dp
+            if (B.gt.0.0_dp) sigma_A_target = in%diffusion_sigma_dphi_target*B &
+                /(target_temperature(rad_from_s(s%s0), species)*2.0_dp*rad_from_s(s%s0))
+        endif
+        if ((pass.eq.2).or.(sigma_A_target.le.0.0_dp)) exit
+        if (sigma_A_end.le.sigma_A_target) exit
+        tau_new = start%t(species)*(sigma_A_end/sigma_A_target)**2
         if ((in%diffusion_max_spread_cells.gt.0.0_dp).and.(std_x.gt.0.0_dp)) then
             tau_cap = start%t(species)*(in%diffusion_max_spread_cells*cell_size/std_x)**2
             if (tau_new.gt.tau_cap) then
@@ -195,7 +215,7 @@ subroutine calc_diffusion_coefficients(species)
             endif
         endif
         if (tau_new.le.1.01_dp*start%t(species)) exit
-        print*, 'calibration: sigma_A = ', sigma_A_end, ' > target ', in%diffusion_sigma_A_target, ', recalibrating'
+        print*, 'calibration: sigma_A = ', sigma_A_end, ' > target ', sigma_A_target, ', recalibrating'
         start%t(species) = tau_new
     enddo
 
@@ -299,6 +319,15 @@ subroutine calc_diffusion_coefficients(species)
             write(file_id,*) s%s0, dc%A(ns_first, species), dc%B(ns_first, species)
         close(file_id)
         return
+    endif
+
+    !Surfaces beyond ns_last (ghost layer): not calibrated, constant continuation, frac_edge stays 1 (biased), so the
+    !smoothing of the measured drift ignores them
+    if (ns_last.lt.grid_size(1)) then
+        dc%A(ns_last+1:grid_size(1), species) = dc%A(ns_last, species)
+        dc%B(ns_last+1:grid_size(1), species) = dc%B(ns_last, species)
+        print*, 'calibration: surfaces ', ns_last+1, ' to ', grid_size(1), &
+                ' not calibrated (beyond the ghost-layer wall + 2 smoothing widths)'
     endif
 
     !Extrapolate values to the boundaries
@@ -471,8 +500,14 @@ subroutine calc_density_via_random_walk(species)
         dt_cell(ns) = min(dt_cell(ns), cell_size**2/((abs(A)+abs(B))*4))
     enddo
     lambda_dt = 3.0_dp*(g%s_vertices(grid_size(1)+1) - g%s_vertices(1))/grid_size(1)
+    !only cells inside the ghost-layer wall (all without ghost layer): beyond it A and B are not used by the walk
+    k_wall = grid_size(1)+1
+    if (in%rw_ghost_layer_width.gt.0.0_dp) then
+        k_wall = minloc(abs(g%s_vertices - (1.0_dp - in%rw_ghost_layer_width)**2), 1)
+        k_wall = min(max(k_wall, 3), grid_size(1))
+    endif
     do ns = 1,grid_size(1)
-        dt_env(ns) = minval(dt_cell*exp(abs(s_centre - s_centre(ns))/lambda_dt))
+        dt_env(ns) = minval(dt_cell(1:k_wall-1)*exp(abs(s_centre(1:k_wall-1) - s_centre(ns))/lambda_dt))
     enddo
 
     !Ghost layer: the outer layer s >= s_wall (snapped to the nearest vertex) is a reservoir at the target density.
