@@ -324,7 +324,8 @@ subroutine calc_average_charge_density_per_flux_layer(i)
     integer, intent(in) :: i
     integer :: ns, j, species, ind_prism, n_species
     real(dp), dimension(:), allocatable :: electron_densities
-    real(dp) :: s, electron_density_factor, factor_from_ion_weights, w, target_shell
+    real(dp) :: s, electron_density_factor, factor_from_ion_weights, w, target_shell, rad_wall
+    integer :: k_wall
 
     n_species = in%n_species
 
@@ -393,10 +394,29 @@ subroutine calc_average_charge_density_per_flux_layer(i)
     endif
 
     !Outer buffer: blend each species' shell density into the (quasineutral) target, with the weight at
-    !the outer edge of the shell, so the outermost shell is exactly the target and carries no charge
+    !the outer edge of the shell, so the outermost shell is exactly the target and carries no charge.
+    !With the ghost layer (rw_ghost_layer_width > 0) the shells beyond the wall are the target (weight 1), so
+    !Phi beyond the wall is not updated; the cosine blend then runs from r/a = 1 - edge_buffer_width to the wall
+    !(weight 1 at the wall, a smooth taper of the charge inside it) if the buffer is wider than the layer, and
+    !the blend is a step at the wall otherwise.
     if (in%edge_buffer_width.gt.0.0_dp) then
+        k_wall = grid_size(1)+2
+        if (in%rw_ghost_layer_width.gt.0.0_dp) then
+            k_wall = minloc(abs(g%s_vertices - (1.0_dp - in%rw_ghost_layer_width)**2), 1)
+            k_wall = min(max(k_wall, 3), grid_size(1))
+            rad_wall = rad_from_s(g%s_vertices(k_wall))
+        endif
         do ns = 1,grid_size(1)
-            w = edge_buffer_weight(rad_from_s(g%s_vertices(ns+1)), in%edge_buffer_width)
+            if (ns+1.gt.k_wall) then
+                w = 1.0_dp
+            elseif (k_wall.le.grid_size(1)) then
+                w = 0.0_dp
+                if (1.0_dp - in%edge_buffer_width.lt.rad_wall) &
+                    w = edge_buffer_weight(rad_from_s(g%s_vertices(ns+1)) + (1.0_dp - rad_wall), &
+                                           in%edge_buffer_width - (1.0_dp - rad_wall))
+            else
+                w = edge_buffer_weight(rad_from_s(g%s_vertices(ns+1)), in%edge_buffer_width)
+            endif
             if (w.eq.0.0_dp) cycle
             target_shell = 0.5_dp*(target_density(rad_from_s(g%s_vertices(ns))) + &
                                    target_density(rad_from_s(g%s_vertices(ns+1))))
