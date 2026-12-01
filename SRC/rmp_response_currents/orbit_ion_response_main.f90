@@ -197,7 +197,7 @@ contains
                 error stop 'GORILLA pusher species differs from exported ion species'
         end do
         do j=1,flux_points
-            flux_r(j)=1+49*real(j-1,dp)/(flux_points-1)
+            flux_r(j)=1+(a_analytic_circ-1)*real(j-1,dp)/(flux_points-1)
             flux_psi(j)=abs(psi_pol_analytic_circ(flux_r(j)))
         end do
         if(anomalous_diffusion_coefficient>0) then
