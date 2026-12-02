@@ -41,6 +41,7 @@ subroutine calc_diffusion_coefficients(species)
     real(dp) :: standard_deviation, dummy
     integer :: pass, quality_unit, series_unit, i0, mid, n_lost, iq
     real(dp) :: sigma_A_target, s_cal
+    integer :: n_base, n_alloc, n_new
     integer :: k_wall
     real(dp) :: cell_size, tau_new, tau_cap, mean_x, std_x, skewness, kurtosis, A_end, sigma_A_end, B_end, sigma_B_end, &
                 offset_A, A_half1, A_half2, rms_residual, n_coll
@@ -64,7 +65,11 @@ subroutine calc_diffusion_coefficients(species)
     end select
     if (in%diffusion_tau.gt.0.0_dp) tau_calibration = in%diffusion_tau
 
-    s%n_particles = in%n_particles_diffusion
+    !Arrays are sized for the largest particle number a second pass may use (diffusion_max_particle_factor);
+    !s%n_particles is the number used in the current pass
+    n_base = in%n_particles_diffusion
+    n_alloc = ceiling(in%diffusion_max_particle_factor*n_base)
+    s%n_particles = n_alloc
     call random_number(dummy)
 
     if (.not.allocated(rand_matrix)) allocate(rand_matrix(5,s%n_particles,1))
@@ -100,6 +105,7 @@ subroutine calc_diffusion_coefficients(species)
     start%t(species) = tau_calibration !check afterwards if this was too little time
 
     s%time = [(start%t(species)/s%k*i,i = 1,s%k)]
+    s%n_particles = n_base
 
     ns_first = 2
     ns_last = grid_size(1)
@@ -137,6 +143,7 @@ subroutine calc_diffusion_coefficients(species)
 
         start%t(species) = tau_calibration
         if (in%diffusion_tau_collisions.gt.0.0_dp) start%t(species) = in%diffusion_tau_collisions*local_collision_time(s%s0, species)
+        s%n_particles = n_base
 
     !Pass 2 only if the drift's statistical error exceeds in%diffusion_sigma_A_target: it scales like tau^(-1/2), so
     !tau is raised by (sigma_A/target)^2, capped so that the cloud stays within diffusion_max_spread_cells cell widths
@@ -206,17 +213,24 @@ subroutine calc_diffusion_coefficients(species)
         if ((pass.eq.2).or.(sigma_A_target.le.0.0_dp)) exit
         if (sigma_A_end.le.sigma_A_target) exit
         tau_new = start%t(species)*(sigma_A_end/sigma_A_target)**2
+        n_new = s%n_particles
         if ((in%diffusion_max_spread_cells.gt.0.0_dp).and.(std_x.gt.0.0_dp)) then
             tau_cap = start%t(species)*(in%diffusion_max_spread_cells*cell_size/std_x)**2
             if (tau_new.gt.tau_cap) then
-                print*, 'calibration: sigma_A target not reachable within ', in%diffusion_max_spread_cells, &
-                        ' cell widths of spread; tau capped (more particles needed)'
+                !sigma_A^2 ~ 1/(N tau): the rest of the factor from more test particles, up to n_alloc
+                n_new = min(n_alloc, max(s%n_particles, ceiling(s%n_particles*tau_new/max(tau_cap, start%t(species)))))
+                if (dble(n_new)*max(tau_cap, start%t(species)).lt.0.99_dp*dble(s%n_particles)*tau_new) &
+                    print*, 'calibration: sigma_A target not reachable within ', in%diffusion_max_spread_cells, &
+                            ' cell widths of spread and ', n_alloc, ' test particles'
                 tau_new = tau_cap
             endif
         endif
-        if (tau_new.le.1.01_dp*start%t(species)) exit
-        print*, 'calibration: sigma_A = ', sigma_A_end, ' > target ', sigma_A_target, ', recalibrating'
+        if ((tau_new.le.1.01_dp*start%t(species)) .and. (n_new.eq.s%n_particles)) exit
+        tau_new = max(tau_new, start%t(species))
+        print*, 'calibration: sigma_A = ', sigma_A_end, ' > target ', sigma_A_target, ', recalibrating with ', n_new, &
+                ' test particles'
         start%t(species) = tau_new
+        s%n_particles = n_new
     enddo
 
         ! n_ignored = 0

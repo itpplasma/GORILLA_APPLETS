@@ -172,6 +172,7 @@ module gorilla_applets_types_mod
     real(dp) :: rw_ghost_layer_width = 0.0_dp !used in self consistent electric field: >0 width in r/a of the outer ghost layer of the random walk (reservoir at the target density; walkers absorbed at its inner edge, inflow fitted so that the last inner shell is at the target; 0 = off)
     real(dp) :: ion_krook_rate = 0.0_dp !used in self consistent electric field: >0 maximum rate [1/s] of the soft (Krook) ion layer beyond the ghost-layer wall (honestly traced ions are removed there at the rate nu_K(s), ramped linearly from 0 at the wall to ion_krook_rate at half the layer, and refilled at nu_K*n_target; 0 = off)
     real(dp) :: diffusion_sigma_dphi_target = -1.0_dp !used in self consistent electric field: >0 per-surface target [V] of the calibration error of A, expressed as the equivalent error of dPhi/d(r/a) of the walk's zero-flux density shape: sigma_A target = this*B/(T_e[eV]*2 r/a) (overrides diffusion_sigma_A_target; sigma(E_r) = this/a)
+    real(dp) :: diffusion_max_particle_factor = 1.0_dp !used in self consistent electric field: where the spread cap stops the calibration time below what the sigma_A target needs, the second pass uses up to this factor times n_particles_diffusion test particles (1 = always n_particles_diffusion)
     end type input_t
 
     type(input_t) :: in
