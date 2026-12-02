@@ -73,8 +73,14 @@ find_package(netCDF REQUIRED)
 
 # No -ffpe-trap=invalid: LAPACK dgesv produces transient NaN in the
 # make_tetra_physics OMP loop for grid_kind=5 with coord_system=2 (macOS ARM64).
-add_compile_options(-g -fbacktrace -ffpe-trap=zero,overflow -fbounds-check -fopenmp -ffree-line-length-none)
-add_link_options(-g -fbacktrace -ffpe-trap=zero,overflow -fbounds-check -fopenmp)
+# Bounds checking costs runtime in the orbit loops; production runs may switch it off.
+option(GORILLA_BOUNDS_CHECK "Compile with -fbounds-check" ON)
+add_compile_options(-g -fbacktrace -ffpe-trap=zero,overflow -fopenmp -ffree-line-length-none)
+add_link_options(-g -fbacktrace -ffpe-trap=zero,overflow -fopenmp)
+if(GORILLA_BOUNDS_CHECK)
+  add_compile_options(-fbounds-check)
+  add_link_options(-fbounds-check)
+endif()
 
 enable_testing()
 
