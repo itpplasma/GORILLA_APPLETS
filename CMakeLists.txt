@@ -36,8 +36,14 @@ endif()
 get_target_property(_NETCDFF_INC netCDF::netcdff INTERFACE_INCLUDE_DIRECTORIES)
 include_directories(${netCDF_INCLUDE_DIR} ${_NETCDFF_INC})
 
-add_compile_options(-g -fbacktrace -ffpe-trap=zero,overflow -fbounds-check -fopenmp)
-add_link_options(-g -fbacktrace -ffpe-trap=zero,overflow -fbounds-check -fopenmp)
+# Bounds checking costs runtime in the orbit loops; production runs may switch it off.
+option(GORILLA_BOUNDS_CHECK "Compile with -fbounds-check" ON)
+add_compile_options(-g -fbacktrace -ffpe-trap=zero,overflow -fopenmp)
+add_link_options(-g -fbacktrace -ffpe-trap=zero,overflow -fopenmp)
+if(GORILLA_BOUNDS_CHECK)
+  add_compile_options(-fbounds-check)
+  add_link_options(-fbounds-check)
+endif()
 # NOTE: For coord_system=2 (SFL) with grid_kind=5 (analytic circular tokamak),
 # gfortran's -ffpe-trap=invalid triggers on transient NaN inside LAPACK dgesv
 # during the make_tetra_physics OMP loop. This is a known gfortran+OMP+LAPACK
