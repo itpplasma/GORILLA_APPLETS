@@ -16,7 +16,7 @@ subroutine read_self_consistent_electric_field_inp_into_type
     logical :: boole_adaptive_relaxation, boole_measured_drift, boole_continuous_background
     integer :: source_buffer_mode, collision_background_mode
     real(dp) :: source_buffer_bound_factor, drift_smoothing_width, calibration_bias_tolerance, electron_tracing_time_limit, rw_ghost_layer_width, ion_krook_rate
-    logical :: boole_ion_electron_collisions, boole_write_3d_update
+    logical :: boole_ion_electron_collisions, boole_write_3d_update, boole_write_response_matrix
     integer :: recalibration_mode
     real(dp) :: thermodiffusion_coefficient, ion_tracing_time_limit, diffusion_sigma_A_target, diffusion_max_spread_cells, &
                 diffusion_sigma_dphi_target, diffusion_max_particle_factor
@@ -48,7 +48,7 @@ subroutine read_self_consistent_electric_field_inp_into_type
     & boole_measured_drift, recalibration_mode, boole_continuous_background, source_buffer_mode, &
     & source_buffer_bound_factor, collision_background_mode, drift_smoothing_width, calibration_bias_tolerance, &
     & boole_ion_electron_collisions, electron_tracing_time_limit, boole_write_3d_update, rw_ghost_layer_width, ion_krook_rate, diffusion_sigma_dphi_target, &
-    & diffusion_max_particle_factor
+    & diffusion_max_particle_factor, boole_write_response_matrix
 
     quasineutrality_tol = 0.0_dp   !optional in the .inp: no early exit unless set
     i_collision_mode = 1           !optional: full collision operator
@@ -67,6 +67,7 @@ subroutine read_self_consistent_electric_field_inp_into_type
     diffusion_sigma_A_target = -1.0_dp    !optional: calibration time from the collision time only
     diffusion_sigma_dphi_target = -1.0_dp !optional: no per-surface target from the equivalent dPhi/d(r/a) error
     diffusion_max_particle_factor = 1.0_dp !optional: always n_particles_diffusion test particles
+    boole_write_response_matrix = .false. !optional: no response matrices
     diffusion_max_spread_cells = 1.0_dp   !optional
     thermodiffusion_table_file = ''       !optional: constant thermodiffusion_coefficient
     boole_measured_drift = .false.        !optional: walk with the fitted ln B and the field drift only
@@ -139,6 +140,7 @@ subroutine read_self_consistent_electric_field_inp_into_type
     in%diffusion_sigma_A_target = diffusion_sigma_A_target
     in%diffusion_sigma_dphi_target = diffusion_sigma_dphi_target
     in%diffusion_max_particle_factor = max(diffusion_max_particle_factor, 1.0_dp)
+    in%boole_write_response_matrix = boole_write_response_matrix
     in%diffusion_max_spread_cells = diffusion_max_spread_cells
     in%thermodiffusion_table_file = thermodiffusion_table_file
     in%boole_measured_drift = boole_measured_drift

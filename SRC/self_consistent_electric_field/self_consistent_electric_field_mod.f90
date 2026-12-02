@@ -128,6 +128,7 @@ subroutine run_scef_iterations(source_step)
     !iteration index, passed to perform_electric_potential_update for file naming.
 
     use gorilla_applets_types_mod, only: in, ep, output, exit_data, one_d, start, dc
+    use tetra_grid_settings_mod, only: grid_size
     use utils_data_pre_and_post_processing_mod, only: prepare_next_round_of_parallelised_particle_pushing, &
     calc_collision_coefficients_for_all_tetrahedra, normalise_prism_moments_and_prism_moments_squared, &
     initialize_exit_data
@@ -171,6 +172,10 @@ subroutine run_scef_iterations(source_step)
             call initialize_exit_data
         endif
         if (.not.in%boole_static_ne) call calc_starting_conditions
+        if (in%boole_write_response_matrix) then
+            if (.not.allocated(one_d%response)) allocate(one_d%response(grid_size(1),grid_size(1),2))
+            one_d%response = 0.0_dp
+        endif
         do species = 1,2 !trace electrons and ions
             if ((species.eq.2).and.(in%boole_static_ne)) cycle
             call prepare_next_round_of_parallelised_particle_pushing(species)
@@ -194,6 +199,8 @@ subroutine run_scef_iterations(source_step)
                         ', longest: ', maxval(exit_data%t_confined(:, species)), ' s'
             endif
         enddo
+
+        if (in%boole_write_response_matrix) call write_response_matrices(source_step, i)
 
         !Refill of the Krook ion layer (absolute densities, added after the exit-time correction below)
         if (boole_ion_layer) call push_ion_refill_markers(i, ghost_wall_s(), refill_prism)
@@ -236,6 +243,32 @@ subroutine run_scef_iterations(source_step)
     enddo
 
 end subroutine run_scef_iterations
+
+subroutine write_response_matrices(source_step, i)
+
+    !response_matrix_species<k>_<source_step>_<i>.dat: row = shell, column = birth shell; entry = density [cm^-3] in the
+    !shell produced by the markers born in the birth shell, sum(weight*time)/(V_shell*time_step*num_particles), i.e.
+    !absolute, before the exit-time correction and without the ghost-layer reservoir or Krook refill. Summed over the
+    !columns it is the uncorrected shell density of the species. The source of this step is particle_source_<source_step>.dat.
+
+    use gorilla_applets_types_mod, only: in, g, one_d
+    use tetra_grid_settings_mod, only: grid_size
+
+    integer, intent(in) :: source_step, i
+    integer :: species, ns, unit
+    character(len=128) :: filename
+
+    do species = 1,2
+        write(filename,'(a,i0,a,i0,a,i0,a)') 'response_matrix_species', species, '_', source_step, '_', i, '.dat'
+        open(newunit=unit, file=trim(filename), status='replace')
+        write(unit,'(a)') '# row: shell, column: birth shell; density [cm^-3] from the markers born in that shell'
+        do ns = 1, grid_size(1)
+            write(unit,'(1000es16.7)') one_d%response(ns,:,species)/(g%s_shell_volumes(ns)*in%time_step*in%num_particles)
+        enddo
+        close(unit)
+    enddo
+
+end subroutine write_response_matrices
 
 function ghost_wall_s() result(s_wall)
 

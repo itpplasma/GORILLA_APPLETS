@@ -34,6 +34,25 @@ module utils_scef_particle_pushing_mod
 
 contains
 
+subroutine add_to_response_matrix(s_birth, marker_shell, species)
+
+    !boole_write_response_matrix: add one marker's density contribution per shell to the column of its birth shell
+
+    use gorilla_applets_types_mod, only: g, one_d
+    use tetra_grid_settings_mod, only: grid_size
+
+    real(dp), intent(in) :: s_birth
+    real(dp), dimension(:), intent(in) :: marker_shell
+    integer, intent(in) :: species
+    integer :: kb
+
+    kb = max(1, min(grid_size(1), count(g%s_vertices(2:grid_size(1)).le.s_birth) + 1))
+    !$omp critical (scef_response_matrix)
+    one_d%response(:,kb,species) = one_d%response(:,kb,species) + marker_shell
+    !$omp end critical (scef_response_matrix)
+
+end subroutine add_to_response_matrix
+
 subroutine set_ion_krook_layer(s_wall, rate_max)
 
     !Switch the Krook layer on (rate_max > 0) or off (rate_max = 0) for the following pushing passes
@@ -253,6 +272,8 @@ subroutine parallelised_particle_pushing(species,j,boole_diffusion_coefficient,n
             !$omp end critical
             call update_exit_data(particle_status%lost,t%confined,x,vpar,vperp,i,n,species_in=species)
             shell_sum = shell_sum + marker_shell
+            if (in%boole_write_response_matrix .and. (.not.boole_diffusion_coefficient)) &
+                call add_to_response_matrix(start%x(1,n,species), marker_shell, species)
             shell_sum_sq = shell_sum_sq + marker_shell**2
             !start keeps the birth state (no update_start_type): SCEF never continues markers, and the
             !electrons are started from the ion birth positions after the ions have been pushed

@@ -416,6 +416,7 @@ subroutine calc_density_via_random_walk(species)
     use utils_scef_electric_potential_mod, only: fill_vector_parts_with_value
     use utils_orbit_timestep_mod, only: calc_particle_weights_and_jperp
     use scef_target_profiles_mod, only: target_temperature, rad_from_s
+    use utils_scef_particle_pushing_mod, only: add_to_response_matrix
 
     integer, intent(in) :: species
 
@@ -585,6 +586,8 @@ count_lost_particles = 0
         if (mod(i,particle_multiplication).eq.0) then
             marker_shell = marker_shell/particle_multiplication
             one_d%marker_sum(:,species) = one_d%marker_sum(:,species) + marker_shell
+            if (in%boole_write_response_matrix) &
+                call add_to_response_matrix(start%x(1,i/particle_multiplication,species), marker_shell, species)
             one_d%marker_sum_sq(:,species) = one_d%marker_sum_sq(:,species) + marker_shell**2
         endif
     enddo
