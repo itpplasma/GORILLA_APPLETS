@@ -34,6 +34,18 @@ module utils_helical_core_mod
     !from the vertex-data source profiles n_src, T_src (tapered flux functions, continuous across faces -> telescopes on
     !closed orbits; needs vertex data with n_src, T_i_src, T_e_src from profile_gradients.py)
     logical, public :: boole_df_exact_source = .true.
+    !restoring with species-resolved kicks: only the like-species part of the test-particle kicks is restored
+    !(collisions_split_by_species); the unlike part (e-i friction for electron markers) stays. Required for
+    !electrons (e-i is the leading momentum exchange), optional for ions (i-e part O(sqrt(me/mi))).
+    logical, public :: boole_df_split_species = .false.
+    !inductive parallel electric field drive of time-dependent delta-f (orbits unchanged, source only):
+    !    dw/dt += (1 - w1) q E_par v_par / T,   E_par = df_v_loop/(2 pi R) B_phi/B + df_e_par_scale * E_par(vertex data)
+    !(-dE/dt dF0/dE with dE/dt = q E_par v_par). Not added to w1: E_par does not move the markers, so g/F0 is unchanged.
+    !Without the gradient source (boole_df_gradient_source = .false.) only the E_par response is computed; w1 still
+    !follows -d ln F0 so that (1 - w1) = F0/g stays right.
+    real(dp), public :: df_v_loop = 0.0_dp          ![statV]
+    real(dp), public :: df_e_par_scale = 0.0_dp
+    logical, public :: boole_df_gradient_source = .true.
     real(dp), public :: df_burn_in_time = 0.0_dp
     real(dp), public :: df_time_offset = 0.0_dp          !global time at the start of the current slice
     real(dp), dimension(:), allocatable, public :: w_td, w1_td
@@ -60,6 +72,10 @@ subroutine read_helical_core_inp_into_type
     logical :: boole_delta_f_exact_source = .true.
     real(dp) :: delta_f_burn_in_time = 0.0_dp
     logical :: boole_delta_f_restoring = .false.
+    logical :: boole_delta_f_restoring_like_species_only = .false.
+    real(dp) :: delta_f_loop_voltage = 0.0_dp      ![V]
+    real(dp) :: delta_f_e_par_scale = 0.0_dp
+    logical :: boole_delta_f_gradient_source = .true.
     integer :: n_restoring_psi_bins = 30, n_restoring_theta_bins = 16, restoring_min_markers = 50
     real(dp) :: restoring_max_condition = 1.0d8
     real(dp) :: marker_loading_psi_max = 1.0d10
@@ -81,7 +97,8 @@ subroutine read_helical_core_inp_into_type
     & boole_profiles_from_vertex_data, boole_write_marker_weights, boole_load_local_maxwellian, &
     & boole_delta_f_time_dependent, boole_delta_f_second_weight, delta_f_burn_in_time, boole_delta_f_exact_source, &
     & boole_delta_f_restoring, n_restoring_psi_bins, n_restoring_theta_bins, restoring_min_markers, &
-    & restoring_max_condition, marker_loading_psi_max
+    & restoring_max_condition, marker_loading_psi_max, boole_delta_f_restoring_like_species_only, &
+    & delta_f_loop_voltage, delta_f_e_par_scale, boole_delta_f_gradient_source
 
     !optional keys keep their input_t defaults when absent from the file
     n_time_slices = in%n_time_slices
@@ -145,6 +162,16 @@ subroutine read_helical_core_inp_into_type
     boole_df_exact_source = boole_delta_f_exact_source .and. boole_profiles_from_vertex_data
     df_burn_in_time = delta_f_burn_in_time
     boole_restoring = boole_delta_f_restoring
+    boole_df_split_species = boole_delta_f_restoring_like_species_only .and. boole_delta_f_restoring
+    df_v_loop = delta_f_loop_voltage*1.0d8/2.99792458d10   !V -> statV
+    df_e_par_scale = delta_f_e_par_scale
+    boole_df_gradient_source = boole_delta_f_gradient_source
+    if (((df_v_loop.ne.0.0_dp).or.(df_e_par_scale.ne.0.0_dp).or..not.boole_df_gradient_source).and. &
+        .not.boole_delta_f_time_dependent) then
+        print*, 'Error: delta_f_loop_voltage, delta_f_e_par_scale and boole_delta_f_gradient_source = .false. ', &
+                'need boole_delta_f_time_dependent'
+        stop
+    endif
     n_rest_psi = n_restoring_psi_bins
     n_rest_theta = n_restoring_theta_bins
     rest_min_markers = restoring_min_markers
@@ -199,7 +226,7 @@ subroutine parallelised_particle_pushing_helical_core(species, n_particles_in, b
     use utils_parallelised_particle_pushing_mod, only: print_progress, handle_lost_particles, add_marker_moments_to_thread_sums, &
         add_thread_moments_to_output, &
         add_local_counter_to_counter, initialise_loop_variables, carry_out_collisions, update_exit_data, update_start_type, &
-        initialise_seed_for_marker
+        initialise_seed_for_marker, collisions_split_by_species
     use utils_orbit_timestep_mod, only: start_touched_tetr_tracking, stop_touched_tetr_tracking
     use delta_f_restoring_mod, only: boole_restoring, n_rest_bins, rest_loss, marker_tetr, add_kick_to_losses, &
         given_thr, rest_given
@@ -220,6 +247,8 @@ subroutine parallelised_particle_pushing_helical_core(species, n_particles_in, b
     complex(dp), dimension(:,:), allocatable          :: local_tetr_moments, thread_tetr_moments, thread_prism_moments_squared
     real(dp), dimension(:,:), allocatable             :: thread_loss   !momentum/energy lost by delta-f per bin
     real(dp)                                          :: vpar_kick, vperp_kick
+    real(dp), dimension(4)                            :: kick_like
+    integer                                           :: j_like
 
     if (present(n_particles_in)) then
         n_particles = n_particles_in
@@ -245,13 +274,21 @@ subroutine parallelised_particle_pushing_helical_core(species, n_particles_in, b
 
     t_tot = 0.0_dp
 
+    !like-species background: the ion (species 1) for ion markers, the electrons (last species c%n) for electrons
+    j_like = merge(1, c%n, start%particle_charge(species) > 0.0_dp)
+    if (boole_restoring.and.(start%particle_charge(species) < 0.0_dp).and..not.boole_df_split_species) then
+        print*, 'Error: delta-f restoring for electron markers needs boole_delta_f_restoring_like_species_only', &
+                ' (otherwise the e-i friction would be restored)'
+        stop
+    endif
+
     !$OMP PARALLEL DEFAULT(NONE) &
     !$OMP& SHARED(counter, kpart, species, in, c, iantithetic, start, s, n_particles, boole_reuse_weights, i_slice, &
     !$OMP& moment_specs, ntetr, boole_restoring, n_rest_bins, rest_loss, marker_tetr, w_td, weights, rest_given, &
-    !$OMP& boole_marker_weights_output, marker_diag, df_time_offset) &
+    !$OMP& boole_marker_weights_output, marker_diag, df_time_offset, j_like, boole_df_split_species) &
     !$OMP& REDUCTION(+:t_tot) &
     !$OMP& PRIVATE(p, l, n, i, x, vpar, vperp, t, ind_tetr, iface, local_tetr_moments, local_counter, particle_status, &
-    !$OMP& thread_tetr_moments, thread_prism_moments_squared, thread_loss, vpar_kick, vperp_kick)
+    !$OMP& thread_tetr_moments, thread_prism_moments_squared, thread_loss, vpar_kick, vperp_kick, kick_like)
 
     if (omp_get_thread_num().eq.0) print*, 'Number of threads: ', omp_get_num_threads()
     if (boole_restoring) then
@@ -301,7 +338,14 @@ subroutine parallelised_particle_pushing_helical_core(species, n_particles_in, b
                 i = i + 1
 
                 ! Apply collisions if enabled
-                if (in%boole_collisions) then
+                if (in%boole_collisions.and.boole_df_split_species) then
+                    !only the like-species kick is restored (W = base * w)
+                    call collisions_split_by_species(i, t, x, vpar, vperp, ind_tetr, iface, species, j_like, kick_like)
+                    call add_kick_to_losses(thread_loss, ind_tetr, &
+                        real(weights%original(n, species), dp)*w_td(n), start%particle_mass(species), &
+                        kick_like(1), kick_like(2), kick_like(3), kick_like(4))
+                    t%step = t%step / start%v0(species)
+                elseif (in%boole_collisions) then
                     vpar_kick = vpar
                     vperp_kick = vperp
                     call carry_out_collisions(i, n, t, x, vpar, vperp, ind_tetr, iface, species,iswmode_in=1)
@@ -396,7 +440,7 @@ subroutine orbit_timestep_helical_core(x, vpar, vperp, t, particle_status, ind_t
     real(dp), dimension(3)                       :: z_save, z_entry
     real(dp)                                     :: t_pass, perpinv
     real(dp)                                     :: vpar_entry, vperp_entry, t_cross_start, dw, dw_rest, fac
-    real(dp)                                     :: log_f0_entry, log_f0_exit
+    real(dp)                                     :: log_f0_entry, log_f0_exit, dw_e
     real(dp), dimension(3)                       :: x_entry
     logical                                      :: boole_t_finished, boole_pusher_failed, boole_lost_inside
     integer                                      :: ind_tetr_save, iper_phi
@@ -501,9 +545,16 @@ subroutine orbit_timestep_helical_core(x, vpar, vperp, t, particle_status, ind_t
             else
                 dw = fac * delta_f_source_rate(z_entry, vpar_entry, vperp_entry, ind_tetr_save, species) * t_pass
             endif
+            !E_par drive (physics weight only); gradient source optionally off for w (w1 keeps it)
+            dw_e = 0.0_dp
+            if ((df_v_loop.ne.0.0_dp).or.(df_e_par_scale.ne.0.0_dp)) dw_e = fac * &
+                e_par_source_rate(ind_tetr_save, x_entry(1), x_entry(3), 0.5_dp*(vpar_entry + vpar), species) * t_pass
             dw_rest = 0.0_dp
             if (boole_restoring) dw_rest = fac * restoring_rate(ind_tetr_save, x_entry, vpar_entry, vperp_entry, &
                                                                 species) * t_pass
+            if (boole_df_second_weight) w1_td(n) = w1_td(n) + dw   !no marker injection
+            if (.not.boole_df_gradient_source) dw = 0.0_dp
+            dw = dw + dw_e
             if (t_cross_start.ge.df_burn_in_time) then
                 weights%w(n, species) = weights%original(n, species) * (w_td(n) + 0.5_dp*(dw + dw_rest))
             else
@@ -513,7 +564,6 @@ subroutine orbit_timestep_helical_core(x, vpar, vperp, t, particle_status, ind_t
             if (boole_restoring) given_thr = given_thr + real(weights%original(n, species), dp)*dw_rest* &
                 [start%particle_mass(species)*vpar_entry, &
                  0.5_dp*start%particle_mass(species)*(vpar_entry**2 + vperp_entry**2)]
-            if (boole_df_second_weight) w1_td(n) = w1_td(n) + dw   !no marker injection
         elseif (in%boole_delta_f) then
             ! Apply smooth fading of particle weights for t > t_tot*2/3 (fixed-weight delta-f only)
             call apply_weight_fading(n, species, t, t_tot)
@@ -739,6 +789,32 @@ function log_local_maxwellian(ind_tetr, r, z, vpar, vperp, species) result(log_f
     log_f0 = log(dens) - 1.5_dp*log(temp) - energy_eV/temp
 
 end function log_local_maxwellian
+
+! ====================================================================
+function e_par_source_rate(ind_tetr, r, z, vpar, species) result(sigma)
+!
+! E_par drive divided by F0 [1/s]: sigma = q E_par v_par / T, T of F0 (source profile if the exact source is
+! used, else the local vertex-data temperature), E_par from vertex_data_e_par (loop voltage and/or file E_par).
+!
+    use gorilla_applets_types_mod, only: start
+    use constants, only: ev2erg
+    use vertex_data_mod, only: vertex_data_e_par, vertex_data_profiles, vertex_data_source_profiles
+
+    integer, intent(in) :: ind_tetr, species
+    real(dp), intent(in) :: r, z, vpar
+    real(dp) :: sigma
+    real(dp) :: e_par, dens, temp_i, temp_e, temp
+
+    call vertex_data_e_par(ind_tetr, r, z, df_v_loop, df_e_par_scale, e_par)
+    if (boole_df_exact_source) then
+        call vertex_data_source_profiles(ind_tetr, r, z, dens, temp_i, temp_e)
+    else
+        call vertex_data_profiles(ind_tetr, r, z, dens, temp_i, temp_e)
+    endif
+    temp = merge(temp_i, temp_e, start%particle_charge(species) > 0.0_dp)
+    sigma = start%particle_charge(species)*e_par*vpar/(temp*ev2erg)
+
+end function e_par_source_rate
 
 ! ====================================================================
 function delta_f_source_rate(z_save, vpar, vperp, ind_tetr, species) result(sigma)

@@ -21,8 +21,10 @@ module delta_f_restoring_mod
 ! momentum and energy only): c_1 = -dp/dt / (N_b <s_1 m v_par>_M), c_2 = -dE/dt / (N_b <s_2 m v^2/2>_M),
 ! c_3 = 0, N_b = sum_j base_j (1 - w1_j). Empty bins are skipped (their losses are not returned).
 !
-! TODO (electrons): the kicks contain all background species; only the like-species part must be
-! restored (the electron-ion part goes to the ions). For ions the ion-electron part is O(sqrt(me/mi)).
+! Species: with boole_delta_f_restoring_like_species_only the kicks are applied species by species
+! (collisions_split_by_species) and only the like-species kick enters dp, dE; the unlike kicks (e-i friction
+! for electron markers, with the ions as a fixed background) are not restored. Without it all background
+! species are restored together (acceptable for ions only: ion-electron part O(sqrt(me/mi))).
 !
     use, intrinsic :: iso_fortran_env, only: dp => real64
 

@@ -233,6 +233,64 @@ subroutine carry_out_collisions(i, n, t, x, vpar, vperp, ind_tetr, iface, specie
 
 end subroutine carry_out_collisions
 
+subroutine collisions_split_by_species(i, t, x, vpar, vperp, ind_tetr, iface, species, j_like, kick_like)
+!
+! Test-particle collisions (full operator, iswmode 1) applied species by species with one common step,
+! so that the kick of the like-species background (index j_like) can be told apart from the others.
+! Used by the delta-f restoring term: only the like-species part of the kicks may be restored (it
+! conserves momentum and energy between marker and background of the same species); the kicks from the
+! other species are friction/exchange with a fixed background and stay (e.g. e-i friction for electrons).
+! The step is chosen as in collisions_with_background_updates (summed pitch-angle diffusion); each
+! species is applied in its own frame (c%vpar_mat). Without background updates.
+! kick_like = (vpar, vperp) before and after the like-species kick; zeros if the marker is outside.
+!
+    use gorilla_applets_types_mod, only: c, time_t, start
+    use collis_ions, only: stost, coleff, collision_step, nu_scale_factor
+    use find_tetra_mod, only: find_tetra
+    use gorilla_applets_settings_mod, only: i_option
+
+    integer, intent(in) :: i, species, j_like
+    type(time_t) :: t
+    real(dp), dimension(3), intent(inout) :: x
+    real(dp), intent(inout) :: vpar, vperp
+    integer :: ind_tetr, iface
+    real(dp), dimension(4), intent(out) :: kick_like
+
+    real(dp), dimension(5) :: zet
+    real(dp), dimension(c%n) :: efcolf, velrat, enrat, dpp_vec, dhh_vec, fpeff_vec
+    real(dp) :: t_max, vpar_background
+    integer :: j, err
+
+    kick_like = 0.0_dp
+    if (i.eq.1) call find_tetra(x, vpar, vperp, ind_tetr, iface)
+    if (ind_tetr.eq.-1) return
+
+    efcolf = c%efcolf_mat(:,ind_tetr)
+    velrat = c%velrat_mat(:,ind_tetr)
+    enrat = c%enrat_mat(:,ind_tetr)
+
+    t_max = (start%t(species)-t%confined)*start%v0(species)
+    if (i_option.eq.13) t_max = min(t_max, t%step_anomalous_transport*start%v0(species))
+
+    zet(4) = sqrt((vpar - c%vpar_mat(1,ind_tetr))**2 + vperp**2)/start%v0(species)
+    call coleff(efcolf, velrat, enrat, zet(4), dpp_vec, dhh_vec, fpeff_vec)
+    t%step = collision_step(sum(dhh_vec)*nu_scale_factor, zet(4), t_max)
+
+    do j = 1, c%n
+        if (j.eq.j_like) kick_like(1:2) = [vpar, vperp]
+        vpar_background = c%vpar_mat(j,ind_tetr)
+        vpar = vpar - vpar_background
+        zet(1:3) = x
+        zet(4) = sqrt(vpar**2 + vperp**2)/start%v0(species)
+        zet(5) = vpar/sqrt(vpar**2 + vperp**2)
+        call stost(efcolf(j:j), velrat(j:j), enrat(j:j), zet, t%step, 1, err)
+        vpar = zet(5)*zet(4)*start%v0(species) + vpar_background
+        vperp = sqrt(1 - zet(5)**2)*zet(4)*start%v0(species)
+        if (j.eq.j_like) kick_like(3:4) = [vpar, vperp]
+    enddo
+
+end subroutine collisions_split_by_species
+
 subroutine collisions_with_background_updates(i, n, t, x, vpar, vperp, ind_tetr, species, iswmode)
 
     use gorilla_applets_types_mod, only: in, c, time_t, start, weights
