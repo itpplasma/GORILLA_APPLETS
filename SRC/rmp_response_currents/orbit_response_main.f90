@@ -12,7 +12,7 @@ program gorilla_orbit_response
         sfc_s_min, sfc_s_max, a_analytic_circ,n3
     use collis_ions, only: exact_ou_velocity
     use supporting_functions_mod, only: bmod_func, energy_tot_func
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use field_analytic_circ_mod, only: psi_pol_analytic_circ
     use find_tetra_mod, only: find_tetra
     use utils_rmp_response_currents_mod, only: draw_annulus_rphiz_analytic
@@ -431,12 +431,12 @@ contains
         if(ir==1) then
             s%probe_x=s%x; s%probe_vp=s%vp; s%probe_vperp=s%vperp
             s%probe_tetr=s%tetr; s%probe_iface=s%iface; s%probe_initialized=.true.
-            s%probe_mu=-0.5_dp*s%vperp**2/bmod_func(s%x-tetra_physics(s%tetr)%x1,s%tetr)
-            s%energy0=energy_tot_func([s%x-tetra_physics(s%tetr)%x1,s%vp],s%probe_mu,s%tetr)
+            s%probe_mu=-0.5_dp*s%vperp**2/bmod_func(s%x-tetra_x1(:,s%tetr),s%tetr)
+            s%energy0=energy_tot_func([s%x-tetra_x1(:,s%tetr),s%vp],s%probe_mu,s%tetr)
             call orbit_timestep_gorilla(s%probe_x,s%probe_vp,s%probe_vperp,0.1_dp/bg0(6), &
                 s%probe_initialized,s%probe_tetr,s%probe_iface)
             if(s%probe_tetr==-1) error stop 'conservation probe lost'
-            s%energy1=energy_tot_func([s%probe_x-tetra_physics(s%probe_tetr)%x1,s%probe_vp],s%probe_mu,s%probe_tetr)
+            s%energy1=energy_tot_func([s%probe_x-tetra_x1(:,s%probe_tetr),s%probe_vp],s%probe_mu,s%probe_tetr)
             s%max_energy_error=max(s%max_energy_error,abs(s%energy1-s%energy0)/abs(s%energy0))
             call orbit_timestep_gorilla(s%probe_x,s%probe_vp,s%probe_vperp,-0.1_dp/bg0(6), &
                 s%probe_initialized,s%probe_tetr,s%probe_iface)
@@ -747,7 +747,7 @@ contains
         integer,intent(in) :: cell
         real(dp) :: psi,f
         integer :: lo,hi,mid
-        psi=abs(tetra_physics(cell)%Aphi1+sum(tetra_physics(cell)%gAphi*(position-tetra_physics(cell)%x1)))
+        psi=abs(tetra_physics(pind(cell))%Aphi1+sum(tetra_physics(pind(cell))%gAphi*(position-tetra_x1(:,cell))))
         if(psi<flux_psi(1).or.psi>flux_psi(flux_points)) error stop 'flux radius outside mapping'
         lo=1; hi=flux_points
         do while(hi-lo>1)

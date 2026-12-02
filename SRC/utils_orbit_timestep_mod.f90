@@ -8,7 +8,7 @@ contains
 
 subroutine identify_particles_entering_annulus(x,local_counter,boole_lost_inside)
 
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use gorilla_applets_types_mod, only: counter_t, g
 
     real(dp), dimension(3), intent(in) :: x
@@ -86,7 +86,7 @@ end subroutine initialize_constants_of_motion
 subroutine calc_particle_weights_and_jperp(n,z_save,vpar,vperp,ind_tetr, species_in)
 
     use gorilla_applets_types_mod, only: in, flux, start, weights
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use constants, only: ev2erg
     use volume_integrals_and_sqrt_g_mod, only: sqrt_g
     use supporting_functions_mod, only: bmod_func
@@ -117,16 +117,16 @@ subroutine calc_particle_weights_and_jperp(n,z_save,vpar,vperp,ind_tetr, species
         weights%w(n,species) = weights%w(n,species)* (sqrt_g(ind_tetr,1)+r*sqrt_g(ind_tetr,2)+z*sqrt_g(ind_tetr,3))/ &
                                         &  (sqrt_g(ind_tetr,4)+r*sqrt_g(ind_tetr,5)+z*sqrt_g(ind_tetr,6))
     else
-        weights%w(n,species) = weights%w(n,species)*(r + tetra_physics(ind_tetr)%x1(1))
+        weights%w(n,species) = weights%w(n,species)*(r + tetra_x1(1,ind_tetr))
     endif
 
     if (in%boole_linear_density_simulation.or.in%boole_linear_temperature_simulation) then
         if (coord_system == 2) then
             ! Flux coordinates: use s-coordinate directly (s ranges from sfc_s_min to 1)
-            s_value = tetra_physics(ind_tetr)%x1(1) + z_save(1)
+            s_value = tetra_x1(1,ind_tetr) + z_save(1)
         else if (grid_kind /= 3) then
             ! Cylindrical coordinates with axisymmetric device: use poloidal flux from A_phi
-            local_poloidal_flux = tetra_physics(ind_tetr)%Aphi1 + sum(tetra_physics(ind_tetr)%gAphi*z_save)
+            local_poloidal_flux = tetra_physics(pind(ind_tetr))%Aphi1 + sum(tetra_physics(pind(ind_tetr))%gAphi*z_save)
             s_value = local_poloidal_flux / flux%poloidal_max
         else
             ! grid_kind == 3 (stellarator) with cylindrical coordinates: not supported
@@ -142,7 +142,7 @@ subroutine calc_particle_weights_and_jperp(n,z_save,vpar,vperp,ind_tetr, species
 
     if (.not. in%boole_monoenergetic) then
         !compare with equation 133 of master thesis of Jonatan Schatzlmayr (remaining parts have been added before)
-        phi_elec_func = tetra_physics(ind_tetr)%Phi1 + sum(tetra_physics(ind_tetr)%gPhi*z_save)
+        phi_elec_func = tetra_physics(pind(ind_tetr))%Phi1 + sum(tetra_physics(pind(ind_tetr))%gPhi*z_save)
         if (.not. in%boole_linear_temperature_simulation) then
             weights%w(n,species) = weights%w(n,species)*sqrt(start%energy(n,species)*ev2erg)/(in%energy_eV*ev2erg)**1.5_dp* &
                         & exp(-(start%energy(n,species)*ev2erg+start%particle_charge(species)*phi_elec_func)/(in%energy_eV*ev2erg))

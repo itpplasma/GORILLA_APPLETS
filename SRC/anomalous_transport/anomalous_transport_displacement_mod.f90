@@ -59,7 +59,7 @@ subroutine anomalous_transport_displacement(x, ind_tetr, iface, dt, vpar, vperp,
 !               separate stream for paired-with/without-diffusion estimators);
 !               when absent, the legacy getran draws are used.
 !
-    use tetra_physics_mod, only: tetra_physics,isinside
+    use tetra_physics_mod, only: tetra_physics,isinside, pind, tetra_x1
     use collis_ions, only: getran
     use gorilla_applets_types_mod, only: g, counter_t, in
     use tetra_grid_settings_mod, only: grid_kind
@@ -99,16 +99,16 @@ subroutine anomalous_transport_displacement(x, ind_tetr, iface, dt, vpar, vperp,
     end if
 
     ! Compute position relative to first vertex
-    x_local = x - tetra_physics(ind_tetr)%x1
+    x_local = x - tetra_x1(:,ind_tetr)
 
     ! Interpolate R (major radius) at current position
-    R_local = tetra_physics(ind_tetr)%R1 + dot_product(tetra_physics(ind_tetr)%gR, x_local)
+    R_local = tetra_physics(pind(ind_tetr))%R1 + dot_product(tetra_physics(pind(ind_tetr))%gR, x_local)
 
     ! Interpolate h (unit vector along B) at current position using linear approximation
     ! h_i(x) = h_i_1 + grad(h_i) . (x - x1)
-    h_contra(1) =  tetra_physics(ind_tetr)%h1_1 + dot_product(tetra_physics(ind_tetr)%gh1, x_local)
-    h_contra(2) = (tetra_physics(ind_tetr)%h2_1 + dot_product(tetra_physics(ind_tetr)%gh2, x_local)) / (R_local**2)
-    h_contra(3) =  tetra_physics(ind_tetr)%h3_1 + dot_product(tetra_physics(ind_tetr)%gh3, x_local)
+    h_contra(1) =  tetra_physics(pind(ind_tetr))%h1_1 + dot_product(tetra_physics(pind(ind_tetr))%gh1, x_local)
+    h_contra(2) = (tetra_physics(pind(ind_tetr))%h2_1 + dot_product(tetra_physics(pind(ind_tetr))%gh2, x_local)) / (R_local**2)
+    h_contra(3) =  tetra_physics(pind(ind_tetr))%h3_1 + dot_product(tetra_physics(pind(ind_tetr))%gh3, x_local)
 
     ! Compute Cholesky decomposition of the diffusion tensor
     call compute_diffusion_cholesky(h_contra, R_local, D_eff, alpha_perp_mat)
@@ -321,7 +321,7 @@ subroutine compute_correction_velocity(ind_tetr, h_contra, R_local, D_perp, V_c)
 ! Output:
 !   V_c(3)      - Correction velocity
 !
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
 
     integer, intent(in)                   :: ind_tetr
     real(dp), dimension(3), intent(in)    :: h_contra
@@ -341,10 +341,10 @@ subroutine compute_correction_velocity(ind_tetr, h_contra, R_local, D_perp, V_c)
     ! dh^1/dx^j = dh_1/dx^j = gh1(j)
     ! dh^2/dx^j = d(h_2/R^2)/dx^j = gh2(j)/R^2 - 2*h^2/R * dR/dx^j
     ! dh^3/dx^j = dh_3/dx^j = gh3(j)
-    grad_h_contra(1,:) = tetra_physics(ind_tetr)%gh1
-    grad_h_contra(2,:) = tetra_physics(ind_tetr)%gh2 / (R_local**2) &
-                       - 2.0_dp * h_contra(2) / R_local * tetra_physics(ind_tetr)%gR
-    grad_h_contra(3,:) = tetra_physics(ind_tetr)%gh3
+    grad_h_contra(1,:) = tetra_physics(pind(ind_tetr))%gh1
+    grad_h_contra(2,:) = tetra_physics(pind(ind_tetr))%gh2 / (R_local**2) &
+                       - 2.0_dp * h_contra(2) / R_local * tetra_physics(pind(ind_tetr))%gR
+    grad_h_contra(3,:) = tetra_physics(pind(ind_tetr))%gh3
 
     ! Divergence of h^j: div_h_contra = dh^j/dx^j (sum over j)
     div_h_contra = grad_h_contra(1,1) + grad_h_contra(2,2) + grad_h_contra(3,3)
@@ -408,7 +408,7 @@ subroutine displace_by_straight_line(x, ind_tetr, iface, displacement, vpar, vpe
 !                 No intersection then means a lost marker, never a full move
 !                 inside the old cell. Legacy callers keep the old behaviour.
 !
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use tetra_grid_mod, only: tetra_grid
     use pusher_tetra_func_mod, only: pusher_handover2neighbour
     use constants, only: eps
@@ -448,14 +448,14 @@ subroutine displace_by_straight_line(x, ind_tetr, iface, displacement, vpar, vpe
     crossing_count = 0
 
     ! Use relative tolerance based on tetrahedron size, consistent with find_tetra_face_intersection
-    dist_min = eps * abs(tetra_physics(ind_tetr)%dist_ref)
+    dist_min = eps * abs(tetra_physics(pind(ind_tetr))%dist_ref)
 
     ! Traverse tetrahedra until displacement is complete
     do while (remaining_distance > dist_min .and. crossing_count < max_crossings)
         crossing_count = crossing_count + 1
 
         ! Compute position relative to first vertex of current tetrahedron
-        z_rel = x - tetra_physics(ind_tetr)%x1
+        z_rel = x - tetra_x1(:,ind_tetr)
 
         ! Find intersection with tetrahedron faces
         call find_tetra_face_intersection(z_rel, direction, ind_tetr, distance_to_face, hit_face, &
@@ -507,28 +507,28 @@ subroutine displace_by_straight_line(x, ind_tetr, iface, displacement, vpar, vpe
     ! and use velocity-based disambiguation (like find_tetra) to determine
     ! the correct tetrahedron assignment
     if (ind_tetr /= -1) then
-        z_rel = x - tetra_physics(ind_tetr)%x1
+        z_rel = x - tetra_x1(:,ind_tetr)
 
         ! Calculate distances to all 4 faces
         do ind_normdist = 1, 4
             if (ind_normdist /= 1) then
                 cur_dist_value(ind_normdist) = &
-                    sum(tetra_physics(ind_tetr)%anorm(:,ind_normdist) * z_rel)
+                    sum(tetra_physics(pind(ind_tetr))%anorm(:,ind_normdist) * z_rel)
             else
                 cur_dist_value(ind_normdist) = &
-                    sum(tetra_physics(ind_tetr)%anorm(:,ind_normdist) * z_rel) + &
-                    tetra_physics(ind_tetr)%dist_ref
+                    sum(tetra_physics(pind(ind_tetr))%anorm(:,ind_normdist) * z_rel) + &
+                    tetra_physics(pind(ind_tetr))%dist_ref
             endif
         enddo
 
         ! Check if particle is close to any face (converged on plane)
-        boole_plane_conv = abs(cur_dist_value) <= (eps * abs(tetra_physics(ind_tetr)%dist_ref))
+        boole_plane_conv = abs(cur_dist_value) <= (eps * abs(tetra_physics(pind(ind_tetr))%dist_ref))
         n_plane_conv = sum(logical2integer(boole_plane_conv), 1)
 
         ! If close to one or more faces, use velocity to disambiguate (like find_tetra)
         if (n_plane_conv > 0) then
             ! Set up z vector: position relative to x1 and parallel velocity
-            z(1:3) = x - tetra_physics(ind_tetr)%x1
+            z(1:3) = x - tetra_x1(:,ind_tetr)
             z(4) = vpar
 
             ! Temporary iface
@@ -551,13 +551,13 @@ subroutine displace_by_straight_line(x, ind_tetr, iface, displacement, vpar, vpe
                 ! Write 'tried' tetrahedron in 'memory'-vector
                 ind_tetr_tried(i_tetra_try) = ind_tetr
 
-                z(1:3) = x - tetra_physics(ind_tetr)%x1
+                z(1:3) = x - tetra_x1(:,ind_tetr)
 
                 call initialize_pusher_tetra_rk_mod(ind_tetr, x, iface_new, vpar, time_sign)
 
                 cur_dist_value = normal_distances_func(z(1:3))
 
-                boole_plane_conv_temp = abs(cur_dist_value) <= (eps * abs(tetra_physics(ind_tetr)%dist_ref))
+                boole_plane_conv_temp = abs(cur_dist_value) <= (eps * abs(tetra_physics(pind(ind_tetr))%dist_ref))
 
                 ! Call rk4 at z with dtau = 0 to get the velocity
                 call rk4_step(z, 0.0_dp, dzdtau)
@@ -644,7 +644,7 @@ subroutine find_tetra_face_intersection(start_point, direction, ind_tetr, &
 !                       (in units of |direction|, so actual distance = distance_to_face * |direction|)
 !   hit_face          - Index of the exit face (1-4), or 0 if no valid intersection
 !
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use constants, only: eps
 
     real(dp), intent(in)  :: start_point(3)
@@ -663,13 +663,13 @@ subroutine find_tetra_face_intersection(start_point, direction, ind_tetr, &
     best_normal_dot_dir = 0.0_dp
 
     ! Use relative tolerance based on tetrahedron size, consistent with isinside()
-    dist_min = eps * abs(tetra_physics(ind_tetr)%dist_ref)
+    dist_min = eps * abs(tetra_physics(pind(ind_tetr))%dist_ref)
 
     ! Loop over all 4 faces
     do iface = 1, 4
         ! Compute: anorm . direction
         ! If negative, the ray is moving towards this face (since normals point inward)
-        normal_dot_dir = dot_product(tetra_physics(ind_tetr)%anorm(:,iface), direction)
+        normal_dot_dir = dot_product(tetra_physics(pind(ind_tetr))%anorm(:,iface), direction)
 
         ! Only consider faces we're moving towards (normal_dot_dir < 0 means moving towards the face)
         if (normal_dot_dir >= -dist_min) cycle
@@ -678,10 +678,10 @@ subroutine find_tetra_face_intersection(start_point, direction, ind_tetr, &
         ! For face 1: includes dist_ref offset
         ! For faces 2-4: just anorm . x_local where x_local = position relative to x1
         if (iface == 1) then
-            normal_dist_0 = dot_product(tetra_physics(ind_tetr)%anorm(:,1), start_point) &
-                          + tetra_physics(ind_tetr)%dist_ref
+            normal_dist_0 = dot_product(tetra_physics(pind(ind_tetr))%anorm(:,1), start_point) &
+                          + tetra_physics(pind(ind_tetr))%dist_ref
         else
-            normal_dist_0 = dot_product(tetra_physics(ind_tetr)%anorm(:,iface), start_point)
+            normal_dist_0 = dot_product(tetra_physics(pind(ind_tetr))%anorm(:,iface), start_point)
         endif
 
         ! Solve for t: normal_dist_0 + t * normal_dot_dir = 0

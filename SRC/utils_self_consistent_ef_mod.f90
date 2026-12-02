@@ -235,7 +235,7 @@ subroutine orbit_timestep_gorilla_self_consistent_ef(x,vpar,vperp,t,particle_sta
 
     use pusher_tetra_rk_mod, only: pusher_tetra_rk
     use pusher_tetra_poly_mod, only: pusher_tetra_poly
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use gorilla_settings_mod, only: ipusher, poly_order, optional_quantities_type
     use orbit_timestep_gorilla_mod, only: check_coordinate_domain
     use supporting_functions_mod, only: vperp_func
@@ -275,7 +275,7 @@ subroutine orbit_timestep_gorilla_self_consistent_ef(x,vpar,vperp,t,particle_sta
             t%remain = t%step
             return
         endif
-        z_save = x-tetra_physics(ind_tetr)%x1
+        z_save = x-tetra_x1(:,ind_tetr)
         if ((j.eq.1).or.(.not.in%boole_static_ne)) then
             call calc_particle_weights_and_jperp(n,z_save,vpar,vperp,ind_tetr,species,boole_diffusion_coefficient)
         endif
@@ -287,7 +287,7 @@ subroutine orbit_timestep_gorilla_self_consistent_ef(x,vpar,vperp,t,particle_sta
     endif
           
     if(t%step.eq.0.0_dp) return !Exit the subroutine after initialization, if time step equals zero
-    if(particle_status%initialized) z_save = x-tetra_physics(ind_tetr)%x1
+    if(particle_status%initialized) z_save = x-tetra_x1(:,ind_tetr)
     call initialize_constants_of_motion(vperp,z_save,ind_tetr,perpinv)
     t%remain = t%step
     boole_t_finished = .false.
@@ -440,7 +440,7 @@ subroutine perform_electric_potential_update(i)
     use gorilla_applets_types_mod, only: c, output, grid_t, in, ep, one_d
     use gorilla_settings_mod, only: boole_time_Hamiltonian, coord_system
     use tetra_grid_mod, only: ntetr, nvert
-    use tetra_physics_mod, only: make_tetra_physics, phi_elec
+    use tetra_physics_mod, only: make_tetra_physics, phi_elec, pind, tetra_x1
     use field_mod, only: ipert
 
     integer, intent(in) :: i
@@ -595,7 +595,7 @@ subroutine calc_rho_on_vertices
     use tetra_grid_mod, only: nvert, verts_rphiz, verts_sthetaphi
     use tetra_grid_settings_mod, only: grid_size
     use gorilla_applets_types_mod, only: g, ep, in
-    use tetra_physics_mod, only: tetra_physics, coord_system, mag_axis_R0, mag_axis_Z0
+    use tetra_physics_mod, only: tetra_physics, coord_system, mag_axis_R0, mag_axis_Z0, pind, tetra_x1
     use constants, only: pi
 
     integer :: ns
@@ -657,9 +657,9 @@ end subroutine calc_rho_on_vertices
 subroutine print_data(i)
 
     use gorilla_applets_types_mod, only: c, output, grid_t, in, ep, exit_data, counter, s, one_d
-    use tetra_physics_mod, only: phi_elec
+    use tetra_physics_mod, only: phi_elec, pind, tetra_x1
     use tetra_grid_settings_mod, only: grid_size
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
 
     integer, intent(in) :: i
     integer :: ep_unit, ed_unit, pe_unit, id_unit, l_unit, ef_unit, s_unit, one_d_unit, j, species, k
@@ -670,7 +670,7 @@ subroutine print_data(i)
         filename_ef = 'electric_field.dat'
         open(newunit = ef_unit, file = filename_ef)
         do j = 1,grid_size(1)
-            write(ef_unit,*) tetra_physics((j-1)*6*grid_size(2)+1)%Er_mod
+            write(ef_unit,*) tetra_physics(pind((j-1)*6*grid_size(2)+1))%Er_mod
         enddo
         close(ef_unit)
     endif
@@ -827,7 +827,7 @@ end subroutine mirror_particles_on_domain_boundaries
 subroutine print_errors_for_bad_inputs
 
     use gorilla_applets_types_mod, only: in
-    use tetra_physics_mod, only: coord_system
+    use tetra_physics_mod, only: coord_system, pind, tetra_x1
 
     if (in%i_integrator_type.eq.2) then
         print*, 'Error: i_integrator_type set to 2, this module only works with i_integrator_type set to 1'
@@ -915,7 +915,7 @@ end subroutine treat_particles_that_are_lost_but_should_not_be
 subroutine calc_particle_weights_and_jperp(n,z_save,vpar,vperp,ind_tetr, species, boole_diffusion_coefficient)
 
     use gorilla_applets_types_mod, only: in, start, s, weights
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use constants, only: ev2erg, pi
     use volume_integrals_and_sqrt_g_mod, only: sqrt_g
     use supporting_functions_mod, only: bmod_func
@@ -928,8 +928,8 @@ subroutine calc_particle_weights_and_jperp(n,z_save,vpar,vperp,ind_tetr, species
     integer, intent(in) :: species
     real(dp) :: phi_elec_func, temperature
 
-    x = tetra_physics(ind_tetr)%x1 + z_save
-    weights%w(n,species) = weights%w(n,species)*abs((tetra_physics(ind_tetr)%sqg1 + sum(tetra_physics(ind_tetr)%gsqg*z_save)))
+    x = tetra_x1(:,ind_tetr) + z_save
+    weights%w(n,species) = weights%w(n,species)*abs((tetra_physics(pind(ind_tetr))%sqg1 + sum(tetra_physics(pind(ind_tetr))%gsqg*z_save)))
     !print*, 'weight before = ', weights%w(n,species), n
 
     if (in%boole_linear_density_simulation) then
@@ -949,7 +949,7 @@ subroutine calc_particle_weights_and_jperp(n,z_save,vpar,vperp,ind_tetr, species
         !sqrt(start%energy(n,species)/s%temperature)*exp(-start%energy(n,species)/s%temperature)/(s%temperature*ev2erg*14035.0_dp))
         !the last term is the integral of the function from zero to inf over energy in correct units
 
-        phi_elec_func = tetra_physics(ind_tetr)%Phi1 + sum(tetra_physics(ind_tetr)%gPhi*z_save)
+        phi_elec_func = tetra_physics(pind(ind_tetr))%Phi1 + sum(tetra_physics(pind(ind_tetr))%gPhi*z_save)
         phi_elec_func = 0.0_dp !when working with fixed sources, electric potentials are not useful since they change the weights
         !and thus the magnitude o the sources
 
@@ -1075,7 +1075,7 @@ end subroutine deallocate_weights
 subroutine set_starting_positions(rand_matrix,species_in,s0)
 
     use gorilla_applets_types_mod, only: in, start, g
-    use tetra_physics_mod, only: coord_system
+    use tetra_physics_mod, only: coord_system, pind, tetra_x1
     use tetra_grid_settings_mod, only: grid_kind
     use constants, only: pi
     use tetra_grid_settings_mod, only: sfc_s_min, n_field_periods
@@ -1237,7 +1237,7 @@ subroutine calc_electron_diffusion_coefficients !call this before the first ion 
     use utils_data_pre_and_post_processing_mod, only: prepare_next_round_of_parallelised_particle_pushing, &
     calc_collision_coefficients_for_all_tetrahedra, normalise_prism_moments_and_prism_moments_squared, initialize_exit_data
     use llsq_mod, only: llsq
-    use tetra_physics_mod, only: particle_mass,tetra_physics
+    use tetra_physics_mod, only: particle_mass,tetra_physics, pind, tetra_x1
     use russian_roulette_mod, only: prepare_russian_roulette
     use tetra_grid_settings_mod, only: sfc_s_min
 
@@ -1598,7 +1598,7 @@ end subroutine get_diffusion_coefficient_data
 
 subroutine calc_convection_coefficient_from_electric_field(boole_use_fit_function)
 
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use constants, only: echarge, ev2erg
     use gorilla_applets_types_mod, only: dc, in, s
     use tetra_grid_settings_mod, only: grid_size
@@ -1609,12 +1609,12 @@ subroutine calc_convection_coefficient_from_electric_field(boole_use_fit_functio
 
     do i = 1,grid_size(1)+1  
         if (i.eq.1) then
-            electric_field = -tetra_physics(1)%gPhi(1)
+            electric_field = -tetra_physics(pind(1))%gPhi(1)
         elseif (i.eq.grid_size(1)+1) then
-            electric_field = -tetra_physics((grid_size(1)-1)*6*grid_size(2)+1)%gPhi(1)
+            electric_field = -tetra_physics(pind((grid_size(1)-1)*6*grid_size(2)+1))%gPhi(1)
         else
-            electric_field = -0.5_dp*(tetra_physics((i-2)*6*grid_size(2)+1)%gPhi(1) + &
-                                      tetra_physics((i-1)*6*grid_size(2)+1)%gPhi(1))
+            electric_field = -0.5_dp*(tetra_physics(pind((i-2)*6*grid_size(2)+1))%gPhi(1) + &
+                                      tetra_physics(pind((i-1)*6*grid_size(2)+1))%gPhi(1))
         endif
         dc%A(i) = -dc%B(i)*echarge*electric_field/(s%temperature*ev2erg)
         if (.not.boole_use_fit_function) dc%A(i) = dc%A(i) + dc%A_from_first_run(i)

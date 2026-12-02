@@ -212,7 +212,7 @@ subroutine orbit_timestep_helical_core(x, vpar, vperp, t, particle_status, ind_t
 !
     use pusher_tetra_rk_mod, only: pusher_tetra_rk
     use pusher_tetra_poly_mod, only: pusher_tetra_poly
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use gorilla_settings_mod, only: ipusher, poly_order, optional_quantities_type
     use orbit_timestep_gorilla_mod, only: check_coordinate_domain
     use supporting_functions_mod, only: vperp_func
@@ -245,14 +245,14 @@ subroutine orbit_timestep_helical_core(x, vpar, vperp, t, particle_status, ind_t
             t%remain = t%step
             return
         endif
-        z_save = x - tetra_physics(ind_tetr)%x1
+        z_save = x - tetra_x1(:,ind_tetr)
         call calc_particle_weights_and_jperp_helical_core(n, z_save, vpar, vperp, ind_tetr, species)
         if (in%boole_delta_f) weights%original(n, species) = weights%w(n, species)
         particle_status%initialized = .true.
     endif
 
     if (t%step.eq.0.0_dp) return
-    if (particle_status%initialized) z_save = x - tetra_physics(ind_tetr)%x1
+    if (particle_status%initialized) z_save = x - tetra_x1(:,ind_tetr)
     call initialize_constants_of_motion(vperp, z_save, ind_tetr, perpinv)
 
     t%remain = t%step
@@ -335,7 +335,7 @@ subroutine eliminate_particles_outside_flux_threshold
 ! where s=0 at the magnetic axis and s=1 at the boundary.
 !
     use gorilla_applets_types_mod, only: in, start, flux
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use find_tetra_mod, only: find_tetra
 
     integer  :: n, species, ind_tetr, iface, n_eliminated
@@ -365,8 +365,8 @@ subroutine eliminate_particles_outside_flux_threshold
             endif
 
             ! Compute local poloidal flux
-            z_local = x - tetra_physics(ind_tetr)%x1
-            local_flux = tetra_physics(ind_tetr)%Aphi1 + sum(tetra_physics(ind_tetr)%gAphi * z_local)
+            z_local = x - tetra_x1(:,ind_tetr)
+            local_flux = tetra_physics(pind(ind_tetr))%Aphi1 + sum(tetra_physics(pind(ind_tetr))%gAphi * z_local)
 
             ! Compute normalized flux (0 at axis, 1 at boundary)
             normalized_flux = (local_flux - flux%poloidal_min) / (flux%poloidal_max - flux%poloidal_min)
@@ -402,7 +402,7 @@ subroutine calc_v_r(z_save, vpar, vperp, ind_tetr, v_r)
 !   v_r      - contravariant velocity component in radial direction
 !
     use gorilla_applets_types_mod, only: flux
-    use tetra_physics_mod, only: tetra_physics, cm_over_e
+    use tetra_physics_mod, only: tetra_physics, cm_over_e, pind, tetra_x1
     use constants, only: clight
 
     real(dp), dimension(3), intent(in) :: z_save
@@ -417,10 +417,10 @@ subroutine calc_v_r(z_save, vpar, vperp, ind_tetr, v_r)
     real(dp) :: dt_dtau
 
     ! Compute B-field magnitude at particle position
-    bmod = tetra_physics(ind_tetr)%bmod1 + sum(tetra_physics(ind_tetr)%gb * z_save)
+    bmod = tetra_physics(pind(ind_tetr))%bmod1 + sum(tetra_physics(pind(ind_tetr))%gb * z_save)
 
     ! Compute electric potential at particle position
-    phi_elec = tetra_physics(ind_tetr)%Phi1 + sum(tetra_physics(ind_tetr)%gPhi * z_save)
+    phi_elec = tetra_physics(pind(ind_tetr))%Phi1 + sum(tetra_physics(pind(ind_tetr))%gPhi * z_save)
 
     ! Compute perpendicular invariant (negative by GORILLA convention)
     perpinv = -0.5_dp * vperp**2 / bmod
@@ -428,27 +428,27 @@ subroutine calc_v_r(z_save, vpar, vperp, ind_tetr, v_r)
     ! Compute auxiliary quantities (matching pusher_tetra_poly convention)
     vperp2 = vperp**2
     vpar2 = vpar**2
-    k1 = vperp2 + vpar2 + 2.0_dp * perpinv * tetra_physics(ind_tetr)%bmod1
-    k3 = tetra_physics(ind_tetr)%Phi1 - phi_elec
+    k1 = vperp2 + vpar2 + 2.0_dp * perpinv * tetra_physics(pind(ind_tetr))%bmod1
+    k3 = tetra_physics(pind(ind_tetr))%Phi1 - phi_elec
 
     ! Build the 4-vector z = (z_save, vpar)
     z4(1:3) = z_save
     z4(4) = vpar
 
     ! Compute ODE coefficients b (inhomogeneous term)
-    b(1:3) = (tetra_physics(ind_tetr)%curlh * k1 &
-            + perpinv * tetra_physics(ind_tetr)%gBxh1) * cm_over_e &
-            - clight * (2.0_dp * k3 * tetra_physics(ind_tetr)%curlh &
-            + tetra_physics(ind_tetr)%gPhixh1)
-    b(4) = perpinv * tetra_physics(ind_tetr)%gBxcurlA - clight / cm_over_e * tetra_physics(ind_tetr)%gPhixcurlA
+    b(1:3) = (tetra_physics(pind(ind_tetr))%curlh * k1 &
+            + perpinv * tetra_physics(pind(ind_tetr))%gBxh1) * cm_over_e &
+            - clight * (2.0_dp * k3 * tetra_physics(pind(ind_tetr))%curlh &
+            + tetra_physics(pind(ind_tetr))%gPhixh1)
+    b(4) = perpinv * tetra_physics(pind(ind_tetr))%gBxcurlA - clight / cm_over_e * tetra_physics(pind(ind_tetr))%gPhixcurlA
 
     ! Compute ODE matrix A
     amat = 0.0_dp
-    amat(1:3,1:3) = perpinv * cm_over_e * tetra_physics(ind_tetr)%alpmat &
-                  - clight * tetra_physics(ind_tetr)%betmat
-    amat(4,4) = perpinv * cm_over_e * tetra_physics(ind_tetr)%spalpmat &
-              - clight * tetra_physics(ind_tetr)%spbetmat
-    amat(1:3,4) = tetra_physics(ind_tetr)%curlA
+    amat(1:3,1:3) = perpinv * cm_over_e * tetra_physics(pind(ind_tetr))%alpmat &
+                  - clight * tetra_physics(pind(ind_tetr))%betmat
+    amat(4,4) = perpinv * cm_over_e * tetra_physics(pind(ind_tetr))%spalpmat &
+              - clight * tetra_physics(pind(ind_tetr))%spbetmat
+    amat(1:3,4) = tetra_physics(pind(ind_tetr))%curlA
 
     ! Compute A*z
     amat_in_z = matmul(amat, z4)
@@ -457,10 +457,10 @@ subroutine calc_v_r(z_save, vpar, vperp, ind_tetr, v_r)
     v_gc_tau = b(1:3) + amat_in_z(1:3)
 
     ! Convert from tau to Hamiltonian time: v_gc = v_gc_tau / dt_dtau
-    dt_dtau = tetra_physics(ind_tetr)%dt_dtau_const
+    dt_dtau = tetra_physics(pind(ind_tetr))%dt_dtau_const
 
     ! Compute gradient of r from gradient of A_phi normalized by poloidal flux at boundary
-    grad_r = tetra_physics(ind_tetr)%gAphi / flux%poloidal_max
+    grad_r = tetra_physics(pind(ind_tetr))%gAphi / flux%poloidal_max
 
     ! Compute contravariant velocity component v^r = v_gc . grad_r
     v_r = sum(v_gc_tau * grad_r) / dt_dtau
@@ -473,7 +473,7 @@ subroutine adapt_weights_delta_f(n, z_save, vpar, vperp, ind_tetr, species)
 ! Sets particle weights for the delta-f method.
 !
     use gorilla_applets_types_mod, only: start, in, g, weights
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use volume_integrals_and_sqrt_g_mod, only: sqrt_g
     use supporting_functions_mod, only: bmod_func
     use constants, only: pi
@@ -527,7 +527,7 @@ subroutine calc_particle_weights_and_jperp_helical_core(n, z_save, vpar, vperp, 
 ! Computes the base weight and all particle-specific factors in one place.
 !
     use gorilla_applets_types_mod, only: in, flux, start, weights, g
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use constants, only: ev2erg, pi
     use volume_integrals_and_sqrt_g_mod, only: sqrt_g
     use supporting_functions_mod, only: bmod_func
@@ -558,10 +558,10 @@ subroutine calc_particle_weights_and_jperp_helical_core(n, z_save, vpar, vperp, 
     if (in%boole_linear_density_simulation.or.in%boole_linear_temperature_simulation) then
         if (coord_system == 2) then
             ! Flux coordinates: use s-coordinate directly (s ranges from sfc_s_min to 1)
-            s_value = tetra_physics(ind_tetr)%x1(1) + z_save(1)
+            s_value = tetra_x1(1,ind_tetr) + z_save(1)
         else if (grid_kind /= 3) then
             ! Cylindrical coordinates with axisymmetric device: use poloidal flux from A_phi
-            local_poloidal_flux = tetra_physics(ind_tetr)%Aphi1 + sum(tetra_physics(ind_tetr)%gAphi*z_save)
+            local_poloidal_flux = tetra_physics(pind(ind_tetr))%Aphi1 + sum(tetra_physics(pind(ind_tetr))%gAphi*z_save)
             s_value = local_poloidal_flux / flux%poloidal_max
         else
             ! grid_kind == 3 (stellarator) with cylindrical coordinates: not supported
@@ -578,7 +578,7 @@ subroutine calc_particle_weights_and_jperp_helical_core(n, z_save, vpar, vperp, 
     density = in%density
 
     ! Evaluate marker distributions at particle position/energy/pitch
-    x_global = z_save + tetra_physics(ind_tetr)%x1
+    x_global = z_save + tetra_x1(:,ind_tetr)
     pdf_position = evaluate_distribution_3d(start%dist_position, x_global)
     pdf_energy_ev = evaluate_distribution_1d(start%dist_energy, energy_ev)
     if (pdf_energy_ev.eq.1.0_dp) then
@@ -592,7 +592,7 @@ subroutine calc_particle_weights_and_jperp_helical_core(n, z_save, vpar, vperp, 
         J_x = (sqrt_g(ind_tetr,1)+r*sqrt_g(ind_tetr,2)+z*sqrt_g(ind_tetr,3))/ &
             & (sqrt_g(ind_tetr,4)+r*sqrt_g(ind_tetr,5)+z*sqrt_g(ind_tetr,6))
     else
-        J_x = r + tetra_physics(ind_tetr)%x1(1)
+        J_x = r + tetra_x1(1,ind_tetr)
     endif
 
     if ((.not.in%boole_delta_f).and.(in%boole_linear_density_simulation)) then
@@ -608,7 +608,7 @@ subroutine calc_particle_weights_and_jperp_helical_core(n, z_save, vpar, vperp, 
         pdf_velocity_space = pdf_lambda*pdf_gyroangle
     else
         q = start%particle_charge(species)
-        Phi_elec = tetra_physics(ind_tetr)%Phi1 + sum(tetra_physics(ind_tetr)%gPhi*z_save)
+        Phi_elec = tetra_physics(pind(ind_tetr))%Phi1 + sum(tetra_physics(pind(ind_tetr))%gPhi*z_save)
         if (in%boole_linear_temperature_simulation) then
             ! Linear temperature profile: T(s) ~ (1 - s), with 1.1 factor to avoid zero at boundary
             T = T*(1.1_dp - s_value)/1.1_dp

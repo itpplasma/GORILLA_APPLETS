@@ -79,7 +79,7 @@ subroutine calc_divertor_heat_loads
 
     use orbit_timestep_gorilla_mod, only: initialize_gorilla
     use constants, only: ev2erg,pi,echarge
-    use tetra_physics_mod, only: particle_mass,particle_charge
+    use tetra_physics_mod, only: particle_mass,particle_charge, tetra_x1
     use omp_lib, only: omp_get_thread_num, omp_get_num_threads, omp_set_num_threads
     use tetra_grid_settings_mod, only: grid_kind
     use tetra_grid_mod, only: ntetr, verts_rphiz
@@ -220,7 +220,7 @@ subroutine orbit_timestep_dhl(x,vpar,vperp,t_step,particle_status,ind_tetr,iface
 
     use pusher_tetra_rk_mod, only: pusher_tetra_rk
     use pusher_tetra_poly_mod, only: pusher_tetra_poly
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, tetra_x1
     use gorilla_settings_mod, only: ipusher, poly_order, optional_quantities_type
     use orbit_timestep_gorilla_mod, only: check_coordinate_domain
     use supporting_functions_mod, only: vperp_func, bmod_func
@@ -251,13 +251,13 @@ subroutine orbit_timestep_dhl(x,vpar,vperp,t_step,particle_status,ind_tetr,iface
             t_remain_out = t_step
             return
         endif
-        z_save = x-tetra_physics(ind_tetr)%x1
+        z_save = x-tetra_x1(:,ind_tetr)
         call calc_particle_weights_and_jperp(n,z_save,vpar,vperp,ind_tetr)
         particle_status%initialized = .true.
     endif
           
     if(t_step.eq.0.0_dp) return !Exit the subroutine after initialization, if time step equals zero
-    if(particle_status%initialized) z_save = x-tetra_physics(ind_tetr)%x1
+    if(particle_status%initialized) z_save = x-tetra_x1(:,ind_tetr)
     call initialize_constants_of_motion(vperp,z_save,ind_tetr,perpinv)
     t_remain = t_step
     boole_t_finished = .false.
@@ -473,7 +473,7 @@ subroutine create_magnetic_field_file
     use tetra_grid_settings_mod, only: n1,n2,n3
     use gorilla_applets_types_mod, only: g
     use constants, only: pi
-    use tetra_physics_mod, only: vector_potential_rphiz
+    use tetra_physics_mod, only: vector_potential_rphiz, tetra_x1
     use field_mod, only: ipert
     use utils_parallelised_particle_pushing_mod, only: linspace
 

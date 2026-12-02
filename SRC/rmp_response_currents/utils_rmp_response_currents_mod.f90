@@ -395,7 +395,7 @@ end subroutine calc_starting_conditions_rmp_response_currents
 ! --------------------------------------------------------------------
 subroutine set_verts_and_coordinate_limits_rmp(verts)
 
-    use tetra_physics_mod, only: coord_system, tetra_physics
+    use tetra_physics_mod, only: coord_system, tetra_physics, pind, tetra_x1
     use tetra_grid_mod, only: verts_rphiz, verts_sthetaphi, nvert
     use tetra_grid_settings_mod, only: grid_size
     use magdata_in_symfluxcoor_mod, only : raxis, zaxis
@@ -428,7 +428,7 @@ subroutine set_verts_and_coordinate_limits_rmp(verts)
     g%dist_from_o_point_within_grid = 0.0_dp
     do i = 1,3*grid_size(3)
         g%dist_from_o_point_within_grid = max(g%dist_from_o_point_within_grid, &
-                                              1.1_dp*sqrt((tetra_physics(i)%x1(1)-raxis)**2 + (tetra_physics(i)%x1(3)-zaxis)**2))
+                                              1.1_dp*sqrt((tetra_x1(1,i)-raxis)**2 + (tetra_x1(3,i)-zaxis)**2))
     enddo
 
     if (present(verts)) call move_alloc(verts_local, verts)
@@ -475,7 +475,7 @@ end subroutine allocate_weights_rmp
 subroutine set_starting_positions_rmp()
 
     use gorilla_applets_types_mod, only: in, start, g
-    use tetra_physics_mod, only: coord_system
+    use tetra_physics_mod, only: coord_system, pind, tetra_x1
     use tetra_grid_settings_mod, only: grid_kind
     use constants, only: pi
     use marker_distribution_mod, only: pdf_flat, init_distribution_3d, sample_array_3d
@@ -520,7 +520,7 @@ end subroutine set_starting_positions_rmp
 subroutine set_rest_of_start_type_rmp()
 
     use gorilla_applets_types_mod, only: in, start
-    use tetra_physics_mod, only: cm_over_e, particle_charge, particle_mass
+    use tetra_physics_mod, only: cm_over_e, particle_charge, particle_mass, pind, tetra_x1
     use gorilla_applets_settings_mod, only: i_option
     use constants, only: echarge, ame, clight
     use constants, only: ev2erg
@@ -1000,7 +1000,7 @@ subroutine orbit_timestep_rmp_response_currents(x, vpar, vperp, t, particle_stat
 
     use pusher_tetra_rk_mod, only: pusher_tetra_rk
     use pusher_tetra_poly_mod, only: pusher_tetra_poly
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use gorilla_settings_mod, only: ipusher, poly_order, optional_quantities_type
     use orbit_timestep_gorilla_mod, only: check_coordinate_domain
     use supporting_functions_mod, only: vperp_func
@@ -1038,7 +1038,7 @@ subroutine orbit_timestep_rmp_response_currents(x, vpar, vperp, t, particle_stat
             t%remain = t%step
             return
         endif
-        z_save = x - tetra_physics(ind_tetr)%x1
+        z_save = x - tetra_x1(:,ind_tetr)
         call calc_particle_weights_and_jperp_rmp_response_currents(n, z_save, vpar, vperp, ind_tetr, species)
         if (in%boole_delta_f) then
             ! Per-particle regularisation parameters from local profile values.
@@ -1060,7 +1060,7 @@ subroutine orbit_timestep_rmp_response_currents(x, vpar, vperp, t, particle_stat
     endif
 
     if (t%step.eq.0.0_dp) return
-    if (particle_status%initialized) z_save = x - tetra_physics(ind_tetr)%x1
+    if (particle_status%initialized) z_save = x - tetra_x1(:,ind_tetr)
     call initialize_constants_of_motion(vperp, z_save, ind_tetr, perpinv)
     if (boole_nonlinear_weight .and. in%boole_delta_f .and. ind_tetr /= -1) &
         call ln_f0_and_H(ind_tetr, x, vpar, perpinv, species, lnf0_a, H_a)
@@ -1221,7 +1221,7 @@ end subroutine orbit_timestep_rmp_response_currents
 subroutine calc_particle_weights_and_jperp_rmp_response_currents(n, z_save, vpar, vperp, ind_tetr, species_in)
 
     use gorilla_applets_types_mod, only: in, flux, start, weights, g
-    use tetra_physics_mod, only: tetra_physics, metric_determinant
+    use tetra_physics_mod, only: tetra_physics, metric_determinant, pind, tetra_x1
     use constants, only: ev2erg, pi
     use volume_integrals_and_sqrt_g_mod, only: sqrt_g
     use supporting_functions_mod, only: bmod_func
@@ -1250,9 +1250,9 @@ subroutine calc_particle_weights_and_jperp_rmp_response_currents(n, z_save, vpar
 
     if (in%boole_linear_density_simulation.or.in%boole_linear_temperature_simulation) then
         if (coord_system == 2) then
-            s_value = tetra_physics(ind_tetr)%x1(1) + z_save(1)
+            s_value = tetra_x1(1,ind_tetr) + z_save(1)
         else if (grid_kind /= 3) then
-            local_poloidal_flux = tetra_physics(ind_tetr)%Aphi1 + sum(tetra_physics(ind_tetr)%gAphi*z_save)
+            local_poloidal_flux = tetra_physics(pind(ind_tetr))%Aphi1 + sum(tetra_physics(pind(ind_tetr))%gAphi*z_save)
             s_value = local_poloidal_flux / flux%poloidal_max
         else
             print*, 'Error in calc_particle_weights_and_jperp_rmp_response_currents: Computing radial coordinate from A_phi is &
@@ -1267,7 +1267,7 @@ subroutine calc_particle_weights_and_jperp_rmp_response_currents(n, z_save, vpar
     energy_erg = start%energy(n,species)*ev2erg
     density = in%density
 
-    x_global = z_save + tetra_physics(ind_tetr)%x1
+    x_global = z_save + tetra_x1(:,ind_tetr)
     pdf_position = evaluate_distribution_3d(start%dist_position, x_global)
     pdf_energy_ev = evaluate_distribution_1d(start%dist_energy, energy_ev)
     if (pdf_energy_ev.eq.1.0_dp) then
@@ -1285,9 +1285,9 @@ subroutine calc_particle_weights_and_jperp_rmp_response_currents(n, z_save, vpar
         ! cylindrical 'R = r + x1(1)' formula below. Use the analytic metric
         ! determinant (clean and finite for grid_kind=5; the refined sqrt_g
         ! formula above can hit a curlA-based NaN in degenerate seam tetras).
-        J_x = metric_determinant(ind_tetr, z_save + tetra_physics(ind_tetr)%x1)
+        J_x = metric_determinant(ind_tetr, z_save + tetra_x1(:,ind_tetr))
     else
-        J_x = r + tetra_physics(ind_tetr)%x1(1)
+        J_x = r + tetra_x1(1,ind_tetr)
     endif
 
     if ((.not.in%boole_delta_f).and.(in%boole_linear_density_simulation)) then
@@ -1302,7 +1302,7 @@ subroutine calc_particle_weights_and_jperp_rmp_response_currents(n, z_save, vpar
         pdf_velocity_space = pdf_lambda*pdf_gyroangle
     else
         q = start%particle_charge(species)
-        Phi_elec = tetra_physics(ind_tetr)%Phi1 + sum(tetra_physics(ind_tetr)%gPhi*z_save)
+        Phi_elec = tetra_physics(pind(ind_tetr))%Phi1 + sum(tetra_physics(pind(ind_tetr))%gPhi*z_save)
         if (in%boole_linear_temperature_simulation) then
             T = T*(1.1_dp - s_value)/1.1_dp
         endif
@@ -1390,7 +1390,7 @@ end subroutine update_delta_f_weight
 subroutine eval_wdot_s(ind_tetr, x, vpar, vperp, species, wdot_s)
 
     use gorilla_applets_types_mod, only: in, start
-    use tetra_physics_mod, only: tetra_physics, coord_system
+    use tetra_physics_mod, only: tetra_physics, coord_system, pind, tetra_x1
     use tetra_grid_mod, only: tetra_grid, verts_sthetaphi
     use constants, only: ev2erg, clight
     use profile_data_mod, only: eval_profiles, profile_values_t
@@ -1408,7 +1408,7 @@ subroutine eval_wdot_s(ind_tetr, x, vpar, vperp, species, wdot_s)
     type(profile_values_t) :: pv
 
     wdot_s = (0.0_dp, 0.0_dp)
-    z_cell = x - tetra_physics(ind_tetr)%x1
+    z_cell = x - tetra_x1(:,ind_tetr)
 
     s_loc = eval_s_local(ind_tetr, x)
     ! theta_SFL interpolated at the marker position via barycentric weights
@@ -1423,7 +1423,7 @@ subroutine eval_wdot_s(ind_tetr, x, vpar, vperp, species, wdot_s)
         phi_loc = x(3)
     end if
 
-    B0_loc = tetra_physics(ind_tetr)%bmod1 + sum(tetra_physics(ind_tetr)%gB * z_cell)
+    B0_loc = tetra_physics(pind(ind_tetr))%bmod1 + sum(tetra_physics(pind(ind_tetr))%gB * z_cell)
     if (B0_loc <= 0.0_dp) return
 
     call eval_delta_B_s(s_loc, theta_loc, phi_loc, dB_s)
@@ -1525,7 +1525,7 @@ subroutine set_local_collision_background()
 
     use gorilla_applets_types_mod, only: in, c
     use tetra_grid_mod, only: ntetr, verts_rphiz, tetra_grid
-    use tetra_physics_mod, only: particle_mass, particle_charge
+    use tetra_physics_mod, only: particle_mass, particle_charge, pind, tetra_x1
     use constants, only: echarge
     use collis_ions, only: collis_init
     use profile_data_mod, only: eval_profiles, profile_values_t
@@ -1576,7 +1576,7 @@ end subroutine set_local_collision_background
 ! ====================================================================
 subroutine deposit_mn_profile(prof_marker, ind_tetr, x, amp, dens)
 
-    use tetra_physics_mod, only: coord_system
+    use tetra_physics_mod, only: coord_system, pind, tetra_x1
     use perturbation_field_mod, only: pert_m_mode, pert_n_mode
 
     complex(dp), intent(inout) :: prof_marker(:)
@@ -1740,7 +1740,7 @@ end function eval_s0_local
 subroutine ln_f0_and_H(ind_tetr, x, vpar, perpinv, species, lnf0, H, H_in, ln_mload, &
                        T0_erg)
 
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use gorilla_applets_types_mod, only: start
     use profile_data_mod, only: eval_profiles, profile_values_t, eval_s_from_psi_pol
     use tetra_grid_mod, only: tetra_grid
@@ -1762,9 +1762,9 @@ subroutine ln_f0_and_H(ind_tetr, x, vpar, perpinv, species, lnf0, H, H_in, ln_ml
     logical  :: ok
     type(profile_values_t) :: pv0, pvs
 
-    z = x - tetra_physics(ind_tetr)%x1
-    B = tetra_physics(ind_tetr)%bmod1 + sum(tetra_physics(ind_tetr)%gB * z)
-    Phi = tetra_physics(ind_tetr)%Phi1 + sum(tetra_physics(ind_tetr)%gPhi * z)
+    z = x - tetra_x1(:,ind_tetr)
+    B = tetra_physics(pind(ind_tetr))%bmod1 + sum(tetra_physics(pind(ind_tetr))%gB * z)
+    Phi = tetra_physics(pind(ind_tetr))%Phi1 + sum(tetra_physics(pind(ind_tetr))%gPhi * z)
     K = start%particle_mass(species) * (0.5_dp * vpar**2 - perpinv * B)
     H = K + start%particle_charge(species) * Phi
     if (present(H_in)) K = H_in - start%particle_charge(species) * Phi
@@ -1774,7 +1774,7 @@ subroutine ln_f0_and_H(ind_tetr, x, vpar, perpinv, species, lnf0, H, H_in, ln_ml
     ! the weight changes only through the perturbation.
     call barycentric_coords(ind_tetr, x, lam, ok)
     psi0 = sum(lam * psi0_vert(tetra_grid(ind_tetr)%ind_knot(1:4)))
-    h_phi = tetra_physics(ind_tetr)%h2_1 + sum(tetra_physics(ind_tetr)%gh2 * z)
+    h_phi = tetra_physics(pind(ind_tetr))%h2_1 + sum(tetra_physics(pind(ind_tetr))%gh2 * z)
     s0 = max(0.0_dp, min(1.0_dp, eval_s_from_psi_pol(psi0)))
     s_star = max(0.0_dp, min(1.0_dp, &
         eval_s_from_psi_pol(psi0 + start%cm_over_e(species) * vpar * h_phi)))
@@ -1799,7 +1799,7 @@ end subroutine ln_f0_and_H
 subroutine set_birth_factor(n, species, x, vpar, vperp)
 
     use find_tetra_mod, only: find_tetra
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
 
     integer,  intent(in) :: n, species
     real(dp), intent(in) :: x(3), vpar, vperp
@@ -1813,8 +1813,8 @@ subroutine set_birth_factor(n, species, x, vpar, vperp)
         birth_factor(n, species) = 0.0_dp
         return
     end if
-    z = xx - tetra_physics(ind_tetr)%x1
-    B = tetra_physics(ind_tetr)%bmod1 + sum(tetra_physics(ind_tetr)%gB * z)
+    z = xx - tetra_x1(:,ind_tetr)
+    B = tetra_physics(pind(ind_tetr))%bmod1 + sum(tetra_physics(pind(ind_tetr))%gB * z)
     perpinv = -0.5_dp * vperp**2 / B
     call ln_f0_and_H(ind_tetr, xx, vpar, perpinv, species, lnf0, H, ln_mload=ln_mload)
     birth_factor(n, species) = exp(lnf0 - ln_mload)
@@ -1833,7 +1833,7 @@ subroutine carry_out_collisions_mh(i, n, t, x, vpar, vperp, ind_tetr, iface, spe
 
     use gorilla_applets_types_mod, only: in, c, start, time_t
     use utils_parallelised_particle_pushing_mod, only: carry_out_collisions
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
 
     integer,      intent(in)    :: i, n, species
     type(time_t), intent(inout) :: t
@@ -1848,8 +1848,8 @@ subroutine carry_out_collisions_mh(i, n, t, x, vpar, vperp, ind_tetr, iface, spe
                               iswmode_in=in%i_collision_mode)
     if (ind_tetr == -1) return
     if (vpar == vpar0) return
-    z = x - tetra_physics(ind_tetr)%x1
-    B = tetra_physics(ind_tetr)%bmod1 + sum(tetra_physics(ind_tetr)%gB * z)
+    z = x - tetra_x1(:,ind_tetr)
+    B = tetra_physics(pind(ind_tetr))%bmod1 + sum(tetra_physics(pind(ind_tetr))%gB * z)
     perpinv = -0.5_dp * vperp0**2 / B
     call ln_f0_and_H(ind_tetr, x, vpar0, perpinv, species, lnf_a, H)
     call ln_f0_and_H(ind_tetr, x, vpar, perpinv, species, lnf_b, H)
@@ -1948,7 +1948,7 @@ end subroutine rescale_energies_to_local_temperature
 ! ====================================================================
 real(dp) function eval_s_local(ind_tetr, x) result(s_loc)
 
-    use tetra_physics_mod, only: tetra_physics, coord_system
+    use tetra_physics_mod, only: tetra_physics, coord_system, pind, tetra_x1
     use profile_data_mod, only: eval_s_from_psi_pol
 
     integer,  intent(in) :: ind_tetr
@@ -1956,14 +1956,14 @@ real(dp) function eval_s_local(ind_tetr, x) result(s_loc)
 
     real(dp) :: z_cell(3), psi_pol_loc
 
-    z_cell = x - tetra_physics(ind_tetr)%x1
+    z_cell = x - tetra_x1(:,ind_tetr)
 
     if (coord_system == 2) then
         ! In symmetry flux coordinates GORILLA's x(1) is already s.
-        s_loc = tetra_physics(ind_tetr)%x1(1) + z_cell(1)
+        s_loc = tetra_x1(1,ind_tetr) + z_cell(1)
     else
         ! Local poloidal flux (Aphi1 stores psi_pol on the reference vertex).
-        psi_pol_loc = tetra_physics(ind_tetr)%Aphi1 + sum(tetra_physics(ind_tetr)%gAphi * z_cell)
+        psi_pol_loc = tetra_physics(pind(ind_tetr))%Aphi1 + sum(tetra_physics(pind(ind_tetr))%gAphi * z_cell)
         ! Convert to true s = psi_tor/psi_tor_edge using the spline built
         ! in profile_data_mod. This is independent of the mesh inner cut
         ! sfc_s_min, unlike the previous flux%poloidal_min/max version.
@@ -1984,7 +1984,7 @@ end function eval_s_local
 real(dp) function eval_theta_sfl_local(ind_tetr, x) result(theta_loc)
 
     use tetra_grid_mod, only: tetra_grid, verts_rphiz, verts_sthetaphi
-    use tetra_physics_mod, only: coord_system
+    use tetra_physics_mod, only: coord_system, pind, tetra_x1
     use constants, only: pi
 
     integer,  intent(in) :: ind_tetr
@@ -2086,7 +2086,7 @@ end function compute_spawn_volume
 subroutine filter_markers_by_trapping(species)
 
     use gorilla_applets_types_mod, only: in, start
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use find_tetra_mod, only: find_tetra
     use magdata_in_symfluxcoordinates_mod, only: magdata_in_symfluxcoord_ext
     use constants, only: pi
@@ -2119,8 +2119,8 @@ subroutine filter_markers_by_trapping(species)
         end if
 
         s_loc   = eval_s_local(ind_tetr, x)
-        z_cell  = x - tetra_physics(ind_tetr)%x1
-        B_start = tetra_physics(ind_tetr)%bmod1 + sum(tetra_physics(ind_tetr)%gB * z_cell)
+        z_cell  = x - tetra_x1(:,ind_tetr)
+        B_start = tetra_physics(pind(ind_tetr))%bmod1 + sum(tetra_physics(pind(ind_tetr))%gB * z_cell)
 
         ! B_max on the flux surface s_loc.
         B_max = 0.0_dp
@@ -2169,7 +2169,7 @@ end subroutine filter_markers_by_trapping
 subroutine bias_starting_positions_to_s_window()
 
     use gorilla_applets_types_mod, only: in, start, g
-    use tetra_physics_mod, only: coord_system
+    use tetra_physics_mod, only: coord_system, pind, tetra_x1
     use tetra_grid_settings_mod, only: grid_kind
     use find_tetra_mod, only: find_tetra
     use constants, only: pi
@@ -2261,7 +2261,7 @@ subroutine spawn_equidistant_in_s(species, n_spawned)
     use tetra_grid_settings_mod, only: sfc_s_min, sfc_s_max, grid_size, n_extra_rings, &
                                        grid_kind, R0_analytic_circ, a_analytic_circ, &
                                        n_field_periods
-    use tetra_physics_mod, only: coord_system
+    use tetra_physics_mod, only: coord_system, pind, tetra_x1
     use find_tetra_mod, only: find_tetra
     use magdata_in_symfluxcoordinates_mod, only: magdata_in_symfluxcoord_ext
     use constants, only: pi
@@ -2494,7 +2494,7 @@ end subroutine draw_annulus_rphiz_analytic
 subroutine respawn_particle_in_window(n, species, success)
 
     use gorilla_applets_types_mod, only: start, g
-    use tetra_physics_mod, only: coord_system
+    use tetra_physics_mod, only: coord_system, pind, tetra_x1
     use tetra_grid_settings_mod, only: grid_kind
     use find_tetra_mod, only: find_tetra
     use constants, only: pi
@@ -2561,7 +2561,7 @@ end subroutine respawn_particle_in_window
 subroutine dump_start_positions(filename, species)
 
     use gorilla_applets_types_mod, only: in, start
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use tetra_grid_mod, only: tetra_grid, verts_sthetaphi
     use find_tetra_mod, only: find_tetra
 
@@ -2587,8 +2587,8 @@ subroutine dump_start_positions(filename, species)
                 ! cylindrical position over the 4 tetra vertices (same
                 ! convention as eval_wdot_s).
                 theta_loc = eval_theta_sfl_local(ind_tetr, x)
-                z_cell = x - tetra_physics(ind_tetr)%x1
-                B_start = tetra_physics(ind_tetr)%bmod1 + sum(tetra_physics(ind_tetr)%gB * z_cell)
+                z_cell = x - tetra_x1(:,ind_tetr)
+                B_start = tetra_physics(pind(ind_tetr))%bmod1 + sum(tetra_physics(pind(ind_tetr))%gB * z_cell)
             end if
         end if
         if (start%lost(n, species)) then

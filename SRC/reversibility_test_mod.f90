@@ -324,7 +324,7 @@ module reversibility_test_mod
                                         & x,vpar,energy_eV,ind_tetr,iface,perpinv,perpinv2)
 !
         use constants, only: ev2erg
-        use tetra_physics_mod, only: tetra_physics, particle_mass, particle_charge
+        use tetra_physics_mod, only: tetra_physics, particle_mass, particle_charge, tetra_x1
         use orbit_timestep_gorilla_mod, only: check_coordinate_domain
         use supporting_functions_mod, only: bmod_func
         use find_tetra_mod, only: find_tetra
@@ -367,7 +367,7 @@ if(boole_diag_reversibility_test) print*, particle_mass
 !
         ! Compute perpinv
         vperp2 = vperp**2
-        z_save = x-tetra_physics(ind_tetr)%x1
+        z_save = x-tetra_x1(:,ind_tetr)
         perpinv= -0.5d0*vperp2/bmod_func(z_save,ind_tetr)
         perpinv2 = perpinv**2
 
@@ -391,7 +391,7 @@ if(boole_diag_reversibility_test) print *, 'lambda', vpar/vmod_func_new(energy_e
                                 & starting_values)
 !
         use constants, only: ev2erg
-        use tetra_physics_mod, only: tetra_physics,particle_mass,particle_charge
+        use tetra_physics_mod, only: tetra_physics,particle_mass,particle_charge, tetra_x1
         use pusher_tetra_rk_mod, only: pusher_tetra_rk,initialize_const_motion_rk
         use pusher_tetra_poly_mod, only: pusher_tetra_poly,initialize_const_motion_poly
         use gorilla_settings_mod, only: ipusher, poly_order, optional_quantities_type
@@ -469,7 +469,7 @@ if(boole_diag_reversibility_test) print *, 'lambda', vpar/vmod_func_new(energy_e
             gyrophase_vec(i) = gyrophase
 !
             !Compute relative particle position
-            z_save = x-tetra_physics(ind_tetr)%x1
+            z_save = x-tetra_x1(:,ind_tetr)
 !
             !Loop for tetrahedron pushings until t_step is reached
             do
@@ -546,7 +546,7 @@ if(boole_diag_reversibility_test) stop
     function E_tot_eV_func(x,vpar,perpinv,ind_tetr)
 !
         use constants, only: ev2erg
-        use tetra_physics_mod, only: tetra_physics
+        use tetra_physics_mod, only: tetra_physics, tetra_x1
         use supporting_functions_mod, only: energy_tot_func
 !
         implicit none
@@ -559,7 +559,7 @@ if(boole_diag_reversibility_test) stop
 !
         double precision, dimension(3)              :: z
 !
-        z = x-tetra_physics(ind_tetr)%x1
+        z = x-tetra_x1(:,ind_tetr)
 !
         E_tot_eV_func = energy_tot_func([z,vpar],perpinv,ind_tetr)
         E_tot_eV_func = E_tot_eV_func/ev2erg
@@ -571,7 +571,7 @@ if(boole_diag_reversibility_test) stop
     function vmod_func_new(energy_eV,x,ind_tetr)
 !
         use constants, only: ev2erg
-        use tetra_physics_mod, only: tetra_physics
+        use tetra_physics_mod, only: tetra_physics, tetra_x1
         use supporting_functions_mod, only: vmod_func
 !
         implicit none
@@ -585,7 +585,7 @@ if(boole_diag_reversibility_test) stop
         double precision, dimension(3)              :: z123
         double precision                            :: energy
 !
-        z123 = x-tetra_physics(ind_tetr)%x1
+        z123 = x-tetra_x1(:,ind_tetr)
         energy = energy_eV*ev2erg
         vmod_func_new = vmod_func(energy,z123,ind_tetr)
 !
@@ -668,7 +668,7 @@ if(boole_diag_reversibility_test) stop
 !
     subroutine apply_noise(rand_noise,t_total_sign,x,vpar,energy_eV,ind_tetr,iface,perpinv,perpinv2)
 !
-        use tetra_physics_mod, only: tetra_physics
+        use tetra_physics_mod, only: tetra_physics, tetra_x1
         use find_tetra_mod, only: find_tetra
         use orbit_timestep_gorilla_mod, only: check_coordinate_domain
         use supporting_functions_mod, only: bmod_func
@@ -728,7 +728,7 @@ if(boole_diag_reversibility_test) print *, 'lambda', vpar/vmod_func_new(energy_e
 !
         ! Compute perpinv with saved disturbed quantities
         vperp2 = vperp_disturbed**2
-        z_save = x-tetra_physics(ind_tetr)%x1
+        z_save = x-tetra_x1(:,ind_tetr)
         perpinv= -0.5d0*vperp2/bmod_func(z_save,ind_tetr)
         perpinv2 = perpinv**2
 

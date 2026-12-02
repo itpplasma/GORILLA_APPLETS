@@ -177,7 +177,7 @@ subroutine collisions_with_background_updates(i, n, t, x, vpar, vperp, ind_tetr,
     use gorilla_applets_types_mod, only: in, c, time_t, start, weights
     use collis_ions, only: stost
     use collis_ions, only: collis_init
-    use tetra_physics_mod, only: particle_mass,particle_charge
+    use tetra_physics_mod, only: particle_mass,particle_charge, pind, tetra_x1
     use constants, only: echarge,amp
     use gorilla_applets_settings_mod, only: i_option
 
@@ -259,7 +259,7 @@ subroutine collisions_without_background_updates(i, n, t, x, vpar, vperp, ind_te
     use collis_ions, only: stost
     use gorilla_applets_settings_mod, only: i_option
     use profile_data_mod, only: kim_nu_loaded, eval_kim_nu, eval_s_from_psi_pol
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
 
     integer, intent(in) :: i, n, species, iswmode
     real(dp), dimension(3), intent(inout) :: x
@@ -297,9 +297,9 @@ subroutine collisions_without_background_updates(i, n, t, x, vpar, vperp, ind_te
     ! by dividing by the marker's normalisation speed v0.
     use_kim_nu_now = kim_nu_loaded .and. (iswmode == 5)
     if (use_kim_nu_now) then
-        z_cell      = x - tetra_physics(ind_tetr)%x1
-        psi_pol_loc = tetra_physics(ind_tetr)%Aphi1 &
-                    + sum(tetra_physics(ind_tetr)%gAphi * z_cell)
+        z_cell      = x - tetra_x1(:,ind_tetr)
+        psi_pol_loc = tetra_physics(pind(ind_tetr))%Aphi1 &
+                    + sum(tetra_physics(pind(ind_tetr))%gAphi * z_cell)
         s_loc       = eval_s_from_psi_pol(psi_pol_loc)
         nu_kim_phys = eval_kim_nu(s_loc)
         nu_kim_code = nu_kim_phys / start%v0(species)
@@ -333,7 +333,7 @@ end subroutine collisions_without_background_updates
 subroutine update_exit_data(boole_particle_lost,t_confined,x,vpar,vperp,i,n,phi_0_mappings,species_in,ind_tetr)
 
     use gorilla_applets_types_mod, only: exit_data, in, flux
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use gorilla_settings_mod, only: coord_system
     use tetra_grid_settings_mod, only: grid_kind
 
@@ -359,13 +359,13 @@ subroutine update_exit_data(boole_particle_lost,t_confined,x,vpar,vperp,i,n,phi_
 
     ! Compute flux surface label (s-coordinate, ranging from sfc_s_min to 1 in flux coordinates)
     if (present(ind_tetr) .and. ind_tetr /= -1) then
-        z_local = x - tetra_physics(ind_tetr)%x1
+        z_local = x - tetra_x1(:,ind_tetr)
         if (coord_system == 2) then
             ! Flux coordinates: use s-coordinate directly (x(1) is s)
-            exit_data%flux_surface(n,species) = tetra_physics(ind_tetr)%x1(1) + z_local(1)
+            exit_data%flux_surface(n,species) = tetra_x1(1,ind_tetr) + z_local(1)
         else if (grid_kind /= 3) then
             ! Cylindrical coordinates with axisymmetric device: use poloidal flux from A_phi
-            local_poloidal_flux = tetra_physics(ind_tetr)%Aphi1 + sum(tetra_physics(ind_tetr)%gAphi * z_local)
+            local_poloidal_flux = tetra_physics(pind(ind_tetr))%Aphi1 + sum(tetra_physics(pind(ind_tetr))%gAphi * z_local)
             exit_data%flux_surface(n,species) = (local_poloidal_flux - flux%poloidal_min) / &
                                                  (flux%poloidal_max - flux%poloidal_min)
         else
@@ -385,7 +385,7 @@ subroutine update_start_type(x,vpar,vperp,n,species,ind_tetr)
     use gorilla_applets_types_mod, only: start, in
     use supporting_functions_mod, only: bmod_func
     use constants, only: ev2erg
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
 
     real(dp), dimension(3), intent(in) :: x
     real(dp), intent(in)               :: vpar, vperp
@@ -401,7 +401,7 @@ subroutine update_start_type(x,vpar,vperp,n,species,ind_tetr)
     if (ind_tetr.eq.-1) then
         start%lost(n,species) = .true.
     else
-        x_local = x-tetra_physics(ind_tetr)%x1
+        x_local = x-tetra_x1(:,ind_tetr)
         start%jperp(n,species) = start%particle_mass(species)*vperp**2*start%cm_over_e(species)/(2*bmod_func(x_local,ind_tetr))*(-1)
         !-1 because of negative gyrophase
     endif
