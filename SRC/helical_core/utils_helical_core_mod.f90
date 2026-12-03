@@ -46,6 +46,11 @@ module utils_helical_core_mod
     real(dp), public :: df_v_loop = 0.0_dp          ![statV]
     real(dp), public :: df_e_par_scale = 0.0_dp
     logical, public :: boole_df_gradient_source = .true.
+    !ion-flow drag on electron markers (linearised e-i collisions with an ion background moving at u_i,par):
+    !    dw/dt += (1 - w1) nu_D^ei(v) m_e v_par u_i,par / T_e   (C_ei,u[F0]/F0, Lorentz part; markers still collide
+    !with ions at rest, the O(u_i delta-f) correction is second order). nu_D^ei = 2 dhh(ion species) v0 from coleff,
+    !summed over the ion background species; u_i,par = df_u_ipar_scale * u_ipar (vertex data). Physics weight only.
+    real(dp), public :: df_u_ipar_scale = 0.0_dp
     real(dp), public :: df_burn_in_time = 0.0_dp
     real(dp), public :: df_time_offset = 0.0_dp          !global time at the start of the current slice
     real(dp), dimension(:), allocatable, public :: w_td, w1_td
@@ -76,6 +81,7 @@ subroutine read_helical_core_inp_into_type
     real(dp) :: delta_f_loop_voltage = 0.0_dp      ![V]
     real(dp) :: delta_f_e_par_scale = 0.0_dp
     logical :: boole_delta_f_gradient_source = .true.
+    real(dp) :: delta_f_ion_flow_scale = 0.0_dp
     integer :: n_restoring_psi_bins = 30, n_restoring_theta_bins = 16, restoring_min_markers = 50
     real(dp) :: restoring_max_condition = 1.0d8
     real(dp) :: marker_loading_psi_max = 1.0d10
@@ -98,7 +104,7 @@ subroutine read_helical_core_inp_into_type
     & boole_delta_f_time_dependent, boole_delta_f_second_weight, delta_f_burn_in_time, boole_delta_f_exact_source, &
     & boole_delta_f_restoring, n_restoring_psi_bins, n_restoring_theta_bins, restoring_min_markers, &
     & restoring_max_condition, marker_loading_psi_max, boole_delta_f_restoring_like_species_only, &
-    & delta_f_loop_voltage, delta_f_e_par_scale, boole_delta_f_gradient_source
+    & delta_f_loop_voltage, delta_f_e_par_scale, boole_delta_f_gradient_source, delta_f_ion_flow_scale
 
     !optional keys keep their input_t defaults when absent from the file
     n_time_slices = in%n_time_slices
@@ -166,9 +172,12 @@ subroutine read_helical_core_inp_into_type
     df_v_loop = delta_f_loop_voltage*1.0d8/2.99792458d10   !V -> statV
     df_e_par_scale = delta_f_e_par_scale
     boole_df_gradient_source = boole_delta_f_gradient_source
-    if (((df_v_loop.ne.0.0_dp).or.(df_e_par_scale.ne.0.0_dp).or..not.boole_df_gradient_source).and. &
+    df_u_ipar_scale = delta_f_ion_flow_scale
+    if (((df_v_loop.ne.0.0_dp).or.(df_e_par_scale.ne.0.0_dp).or.(df_u_ipar_scale.ne.0.0_dp).or. &
+         .not.boole_df_gradient_source).and. &
         .not.boole_delta_f_time_dependent) then
-        print*, 'Error: delta_f_loop_voltage, delta_f_e_par_scale and boole_delta_f_gradient_source = .false. ', &
+        print*, 'Error: delta_f_loop_voltage, delta_f_e_par_scale, delta_f_ion_flow_scale and ', &
+                'boole_delta_f_gradient_source = .false. ', &
                 'need boole_delta_f_time_dependent'
         stop
     endif
@@ -276,6 +285,10 @@ subroutine parallelised_particle_pushing_helical_core(species, n_particles_in, b
 
     !like-species background: the ion (species 1) for ion markers, the electrons (last species c%n) for electrons
     j_like = merge(1, c%n, start%particle_charge(species) > 0.0_dp)
+    if ((df_u_ipar_scale.ne.0.0_dp).and.((start%particle_charge(species) > 0.0_dp).or..not.in%boole_collisions)) then
+        print*, 'Error: delta_f_ion_flow_scale is the drag on electron markers and needs boole_collisions'
+        stop
+    endif
     if (boole_restoring.and.(start%particle_charge(species) < 0.0_dp).and..not.boole_df_split_species) then
         print*, 'Error: delta-f restoring for electron markers needs boole_delta_f_restoring_like_species_only', &
                 ' (otherwise the e-i friction would be restored)'
@@ -549,6 +562,8 @@ subroutine orbit_timestep_helical_core(x, vpar, vperp, t, particle_status, ind_t
             dw_e = 0.0_dp
             if ((df_v_loop.ne.0.0_dp).or.(df_e_par_scale.ne.0.0_dp)) dw_e = fac * &
                 e_par_source_rate(ind_tetr_save, x_entry(1), x_entry(3), 0.5_dp*(vpar_entry + vpar), species) * t_pass
+            if (df_u_ipar_scale.ne.0.0_dp) dw_e = dw_e + fac * ion_flow_drag_rate(ind_tetr_save, x_entry(1), &
+                x_entry(3), 0.5_dp*(vpar_entry + vpar), sqrt(vpar_entry**2 + vperp_entry**2), species) * t_pass
             dw_rest = 0.0_dp
             if (boole_restoring) dw_rest = fac * restoring_rate(ind_tetr_save, x_entry, vpar_entry, vperp_entry, &
                                                                 species) * t_pass
@@ -815,6 +830,38 @@ function e_par_source_rate(ind_tetr, r, z, vpar, species) result(sigma)
     sigma = start%particle_charge(species)*e_par*vpar/(temp*ev2erg)
 
 end function e_par_source_rate
+
+! ====================================================================
+function ion_flow_drag_rate(ind_tetr, r, z, vpar, v, species) result(sigma)
+!
+! Ion-flow drag on electron markers divided by F0 [1/s]: sigma = nu_D^ei(v) m_e v_par u_i,par / T_e
+! (linearised C_ei[F0] for ions shifted by u_i,par; F0 Maxwellian at rest). nu_D^ei = sum over the ion background
+! species (all but the last, electrons) of 2 dhh v0 (coleff, tetrahedron coefficients, as in stost); T_e as in
+! e_par_source_rate.
+!
+    use gorilla_applets_types_mod, only: start, c
+    use constants, only: ev2erg
+    use collis_ions, only: coleff, nu_scale_factor
+    use vertex_data_mod, only: vertex_data_u_ipar, vertex_data_profiles, vertex_data_source_profiles
+
+    integer, intent(in) :: ind_tetr, species
+    real(dp), intent(in) :: r, z, vpar, v
+    real(dp) :: sigma
+    real(dp) :: u_ipar, dens, temp_i, temp_e, nu_d
+    real(dp), dimension(c%n) :: dpp_vec, dhh_vec, fpeff_vec
+
+    call vertex_data_u_ipar(ind_tetr, r, z, df_u_ipar_scale, u_ipar)
+    if (boole_df_exact_source) then
+        call vertex_data_source_profiles(ind_tetr, r, z, dens, temp_i, temp_e)
+    else
+        call vertex_data_profiles(ind_tetr, r, z, dens, temp_i, temp_e)
+    endif
+    call coleff(c%efcolf_mat(:,ind_tetr), c%velrat_mat(:,ind_tetr), c%enrat_mat(:,ind_tetr), v/start%v0(species), &
+                dpp_vec, dhh_vec, fpeff_vec)
+    nu_d = 2.0_dp*sum(dhh_vec(1:c%n-1))*nu_scale_factor*start%v0(species)
+    sigma = nu_d*start%particle_mass(species)*vpar*u_ipar/(temp_e*ev2erg)
+
+end function ion_flow_drag_rate
 
 ! ====================================================================
 function delta_f_source_rate(z_save, vpar, vperp, ind_tetr, species) result(sigma)
