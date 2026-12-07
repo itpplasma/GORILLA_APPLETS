@@ -4,6 +4,9 @@ add_library(GORILLA_APPLETS STATIC
   gorilla_applets_types_mod.f90
   collis_ions_mod.f90
   homma_collision_mod.f90
+  thermal_force/thermal_force_settings_mod.f90
+  thermal_force/thermal_force_flux_average_mod.f90
+  thermal_force/thermal_force_mod.f90
   direct_vmec_integrator_mod.f90
   divertor_heat_loads_mod.f90
   field_line_tracing_mod.f90
