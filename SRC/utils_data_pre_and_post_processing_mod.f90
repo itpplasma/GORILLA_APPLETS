@@ -215,7 +215,7 @@ end subroutine calc_starting_conditions
 
 subroutine set_verts_and_coordinate_limits(verts)
 
-    use tetra_physics_mod, only: coord_system, tetra_physics
+    use tetra_physics_mod, only: coord_system, tetra_physics, pind, tetra_x1
     use tetra_grid_mod, only: verts_rphiz, verts_sthetaphi, nvert
     use tetra_grid_settings_mod, only: grid_size
     use magdata_in_symfluxcoor_mod, only : raxis,zaxis
@@ -248,7 +248,7 @@ subroutine set_verts_and_coordinate_limits(verts)
     g%dist_from_o_point_within_grid = 0.0_dp
     do i = 1,3*grid_size(3)
         g%dist_from_o_point_within_grid = max(g%dist_from_o_point_within_grid, &
-                                              1.1_dp*sqrt((tetra_physics(i)%x1(1)-raxis)**2 + (tetra_physics(i)%x1(3)-zaxis)**2))
+                                              1.1_dp*sqrt((tetra_x1(1,i)-raxis)**2 + (tetra_x1(3,i)-zaxis)**2))
     enddo
 
     if (present(verts)) call move_alloc(verts_local, verts)
@@ -292,7 +292,7 @@ end subroutine allocate_weights
 subroutine set_starting_positions()
 
     use gorilla_applets_types_mod, only: in, start, g
-    use tetra_physics_mod, only: coord_system
+    use tetra_physics_mod, only: coord_system, pind, tetra_x1
     use tetra_grid_settings_mod, only: grid_kind
     use constants, only: pi
     use marker_distribution_mod, only: pdf_flat, init_distribution_3d, sample_array_3d
@@ -386,7 +386,7 @@ subroutine set_species_properties()
     !directly instead of set_rest_of_start_type.
 
     use gorilla_applets_types_mod, only: in, start
-    use tetra_physics_mod, only: cm_over_e, particle_charge, particle_mass
+    use tetra_physics_mod, only: cm_over_e, particle_charge, particle_mass, pind, tetra_x1
     use gorilla_applets_settings_mod, only: i_option
     use constants, only: echarge,ame,clight
     use constants, only: ev2erg
@@ -452,7 +452,7 @@ end subroutine initialize_exit_data
 subroutine calc_poloidal_flux(verts)
 
     use gorilla_applets_types_mod, only: flux
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use tetra_grid_mod, only: ntetr, tetra_grid
     
     real(dp), dimension(:,:), intent(in) :: verts
@@ -464,7 +464,7 @@ subroutine calc_poloidal_flux(verts)
     flux%poloidal_max = -huge(1.0_dp)
     do i = 1, ntetr
         do k = 1, 4
-            psi_vertex = tetra_physics(i)%Aphi1 + sum(tetra_physics(i)%gAphi* &
+            psi_vertex = tetra_physics(pind(i))%Aphi1 + sum(tetra_physics(pind(i))%gAphi* &
             & (verts([1,2,3],tetra_grid(i)%ind_knot(k))-verts([1,2,3],tetra_grid(i)%ind_knot(1))))
             flux%poloidal_min = min(flux%poloidal_min, psi_vertex)
             flux%poloidal_max = max(flux%poloidal_max, psi_vertex)
@@ -493,7 +493,7 @@ subroutine calc_collision_coefficients_for_all_tetrahedra(species_in)
 
     use gorilla_applets_types_mod, only: in, c, start, s, g
     use tetra_grid_mod, only: ntetr, verts_rphiz, tetra_grid
-    use tetra_physics_mod, only: particle_mass,particle_charge, tetra_physics
+    use tetra_physics_mod, only: particle_mass,particle_charge, tetra_physics, pind, tetra_x1
     use constants, only: echarge,amp, ame, ev2erg, pi
     use tetra_grid_settings_mod, only: grid_size, grid_kind
     use collis_ions, only: collis_init
@@ -544,10 +544,10 @@ subroutine calc_collision_coefficients_for_all_tetrahedra(species_in)
             ! Compute s_value (normalized flux coordinate) for this tetrahedron
             if (coord_system == 2) then
                 ! Flux coordinates: use s-coordinate directly
-                s_value = tetra_physics(i)%x1(1)
+                s_value = tetra_x1(1,i)
             else if (grid_kind /= 3) then
                 ! Cylindrical coordinates with axisymmetric device: use poloidal flux from A_phi
-                s_value = normalised_poloidal_flux(tetra_physics(i)%Aphi1)
+                s_value = normalised_poloidal_flux(tetra_physics(pind(i))%Aphi1)
             else
                 ! grid_kind == 3 (stellarator) with cylindrical coordinates: not supported
                 print*, 'Error in calc_collision_coefficients_for_all_tetrahedra: Linear profiles with &
@@ -613,7 +613,7 @@ subroutine calc_physical_tetrahedron_volumes
 
     use gorilla_applets_types_mod, only: c
     use tetra_grid_mod, only: ntetr, tetra_grid, verts_rphiz, verts_sthetaphi
-    use tetra_physics_mod, only: tetra_physics, coord_system
+    use tetra_physics_mod, only: tetra_physics, coord_system, pind, tetra_x1
     use constants, only: pi
 
     integer :: i, k, ind_phi
@@ -647,7 +647,7 @@ subroutine calc_physical_tetrahedron_volumes
         if (coord_system.eq.1) then
             jacobian = centroid(1)
         else
-            jacobian = abs(tetra_physics(i)%sqg1 + sum(tetra_physics(i)%gsqg*(centroid - v(:,1))))
+            jacobian = abs(tetra_physics(pind(i))%sqg1 + sum(tetra_physics(pind(i))%gsqg*(centroid - v(:,1))))
         endif
         c%tetr_volume(i) = coordinate_volume*jacobian
     enddo
@@ -672,7 +672,7 @@ subroutine build_reservoir_cells(min_volume_fraction)
 
     use gorilla_applets_types_mod, only: c
     use tetra_grid_mod, only: ntetr, tetra_grid, verts_rphiz, verts_sthetaphi
-    use tetra_physics_mod, only: tetra_physics, coord_system
+    use tetra_physics_mod, only: tetra_physics, coord_system, pind, tetra_x1
     use constants, only: pi
 
     real(dp), intent(in) :: min_volume_fraction
@@ -716,7 +716,7 @@ subroutine build_reservoir_cells(min_volume_fraction)
             v(ind_phi,2:4) = v(ind_phi,1) + modulo(v(ind_phi,2:4) - v(ind_phi,1) + pi, 2.0_dp*pi) - pi
             if (coord_system.eq.1) then
                 do k = 1, 4
-                    s_v(k) = normalised_poloidal_flux(tetra_physics(i)%Aphi1 + sum(tetra_physics(i)%gAphi*(v(:,k) - v(:,1))))
+                    s_v(k) = normalised_poloidal_flux(tetra_physics(pind(i))%Aphi1 + sum(tetra_physics(pind(i))%gAphi*(v(:,k) - v(:,1))))
                 enddo
                 a_c(i) = sum(v(ind_a,:))/4.0_dp
                 b_c(i) = sum(v(ind_b,:))/4.0_dp
@@ -1053,7 +1053,7 @@ subroutine prepare_next_round_of_parallelised_particle_pushing(species)
 
     use gorilla_applets_types_mod, only: start, output, moment_specs, counter
     use constants, only: echarge,ame,clight
-    use tetra_physics_mod, only: cm_over_e, particle_charge, particle_mass
+    use tetra_physics_mod, only: cm_over_e, particle_charge, particle_mass, pind, tetra_x1
     use gorilla_applets_settings_mod, only: i_option
 
     integer, intent(in), optional :: species
@@ -1173,7 +1173,7 @@ subroutine find_minimal_angle_between_curlA_and_tetrahedron_faces
     !be multiplied by R to make them physical
 
     use tetra_grid_mod, only: ntetr, verts_rphiz, tetra_grid
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use tetra_grid_settings_mod, only: sfc_s_min
 
     real(dp)                                     :: temp, temp1, R, curlA_norm, normalisation
@@ -1185,8 +1185,8 @@ subroutine find_minimal_angle_between_curlA_and_tetrahedron_faces
     temp = 1.0_dp
     do i = 1,ntetr
         temp1 = 1.0_dp
-        anorm = tetra_physics(i)%anorm
-        curlA = tetra_physics(i)%curlA !This expression does not contain the metric determinant, but the latter only scales the
+        anorm = tetra_physics(pind(i))%anorm
+        curlA = tetra_physics(pind(i))%curlA !This expression does not contain the metric determinant, but the latter only scales the
         !vector linearly and we are only interested in the normalised vector anyways
         curlA(2) = curlA(2)*verts_rphiz(1,tetra_grid(i)%ind_knot(1))
         curlA_norm = sqrt(curlA(1)**2 + curlA(2)**2 + curlA(3)**2)

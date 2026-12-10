@@ -21,7 +21,7 @@ end subroutine deallocate_sqrt_g
 
 subroutine calc_square_root_g
 
-    use tetra_physics_mod, only: tetra_physics, hamiltonian_time
+    use tetra_physics_mod, only: tetra_physics, hamiltonian_time, pind
     use tetra_grid_mod, only: ntetr, tetra_grid, verts_rphiz
 
     integer :: ind_tetr
@@ -33,21 +33,21 @@ subroutine calc_square_root_g
     !compare first 6 entries with chapter 4.5 of master thesis from Jonatan Schatzlmayr, entry 7 is the radius (old metric determinant)
 
     do ind_tetr = 1, ntetr
-        sqrt_g(ind_tetr,1) = hamiltonian_time(ind_tetr)%h1_in_curlA
+        sqrt_g(ind_tetr,1) = hamiltonian_time(pind(ind_tetr))%h1_in_curlA
 
-        sqrt_g(ind_tetr,2) = tetra_physics(ind_tetr)%gh1(1)*tetra_physics(ind_tetr)%curlA(1) + &
-                            & tetra_physics(ind_tetr)%gh2(1)*tetra_physics(ind_tetr)%curlA(2) + &
-                            & tetra_physics(ind_tetr)%gh3(1)*tetra_physics(ind_tetr)%curlA(3)
+        sqrt_g(ind_tetr,2) = tetra_physics(pind(ind_tetr))%gh1(1)*tetra_physics(pind(ind_tetr))%curlA(1) + &
+                            & tetra_physics(pind(ind_tetr))%gh2(1)*tetra_physics(pind(ind_tetr))%curlA(2) + &
+                            & tetra_physics(pind(ind_tetr))%gh3(1)*tetra_physics(pind(ind_tetr))%curlA(3)
 
-        sqrt_g(ind_tetr,3) = tetra_physics(ind_tetr)%gh1(3)*tetra_physics(ind_tetr)%curlA(1) + &
-                            & tetra_physics(ind_tetr)%gh2(3)*tetra_physics(ind_tetr)%curlA(2) + &
-                            & tetra_physics(ind_tetr)%gh3(3)*tetra_physics(ind_tetr)%curlA(3)
+        sqrt_g(ind_tetr,3) = tetra_physics(pind(ind_tetr))%gh1(3)*tetra_physics(pind(ind_tetr))%curlA(1) + &
+                            & tetra_physics(pind(ind_tetr))%gh2(3)*tetra_physics(pind(ind_tetr))%curlA(2) + &
+                            & tetra_physics(pind(ind_tetr))%gh3(3)*tetra_physics(pind(ind_tetr))%curlA(3)
 
-        sqrt_g(ind_tetr,4) = tetra_physics(ind_tetr)%bmod1
+        sqrt_g(ind_tetr,4) = tetra_physics(pind(ind_tetr))%bmod1
 
-        sqrt_g(ind_tetr,5) = tetra_physics(ind_tetr)%gB(1)
+        sqrt_g(ind_tetr,5) = tetra_physics(pind(ind_tetr))%gB(1)
 
-        sqrt_g(ind_tetr,6) = tetra_physics(ind_tetr)%gB(3)
+        sqrt_g(ind_tetr,6) = tetra_physics(pind(ind_tetr))%gB(3)
 
         sqrt_g(ind_tetr,7) = verts_rphiz(1,tetra_grid(ind_tetr)%ind_knot(1))
     enddo
@@ -59,7 +59,7 @@ subroutine calc_volume_integrals
     use constants, only: pi, ev2erg
     use tetra_grid_mod, only: ntetr, verts_rphiz, tetra_grid
     use tetra_grid_settings_mod, only: grid_size, n_field_periods
-    use tetra_physics_mod, only: particle_mass,particle_charge, tetra_physics
+    use tetra_physics_mod, only: particle_mass,particle_charge, tetra_physics, pind
     use gorilla_applets_types_mod, only: output, in
     use, intrinsic :: ieee_arithmetic, only: ieee_set_halting_mode, ieee_get_halting_mode, ieee_set_flag, &
                                            & ieee_invalid, ieee_overflow, ieee_divide_by_zero, &
@@ -271,9 +271,9 @@ subroutine calc_volume_integrals
             !calculate electric potential using the refined approach
             !(compare with appendix B (introductory pages + B2) of master thesis from Jonatan Schatzlmayr)
 
-            a = tetra_physics(3*i-2)%gPhi(1)
-            b = tetra_physics(3*i-2)%gPhi(3)
-            phi_0 = tetra_physics(3*i-2)%Phi1 - a*delta_r - b*delta_z
+            a = tetra_physics(pind(3*i-2))%gPhi(1)
+            b = tetra_physics(pind(3*i-2))%gPhi(3)
+            phi_0 = tetra_physics(pind(3*i-2))%Phi1 - a*delta_r - b*delta_z
 
             !calculate the contribution from 0 to r(1) to the electric potential
             alpha = phi_0*(gradient(2)-gradient(1))*rmin
@@ -362,7 +362,7 @@ subroutine calc_volume_integrals_in_flux_coordinates
     use constants, only: pi, ev2erg
     use tetra_grid_mod, only: ntetr, verts_sthetaphi, tetra_grid
     use tetra_grid_settings_mod, only: grid_size, n_field_periods
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind
     use gorilla_applets_types_mod, only: output, in, g
 
     integer                   :: n_prisms, i, k, ind_tetr, even, odd
@@ -408,9 +408,9 @@ subroutine calc_volume_integrals_in_flux_coordinates
 
         !Add the contributions of the first three prism vertices to sqrt(g)
         sqrtg   = 0.0_dp
-        sqrtg = sqrtg + 1.0_dp/6.0_dp* tetra_physics(ind_tetr)%sqg1
-        sqrtg = sqrtg + 1.0_dp/6.0_dp*(tetra_physics(ind_tetr)%sqg1 + sum(vertex2*tetra_physics(ind_tetr)%gsqg))
-        sqrtg = sqrtg + 1.0_dp/6.0_dp*(tetra_physics(ind_tetr)%sqg1 + sum(vertex3*tetra_physics(ind_tetr)%gsqg))
+        sqrtg = sqrtg + 1.0_dp/6.0_dp* tetra_physics(pind(ind_tetr))%sqg1
+        sqrtg = sqrtg + 1.0_dp/6.0_dp*(tetra_physics(pind(ind_tetr))%sqg1 + sum(vertex2*tetra_physics(pind(ind_tetr))%gsqg))
+        sqrtg = sqrtg + 1.0_dp/6.0_dp*(tetra_physics(pind(ind_tetr))%sqg1 + sum(vertex3*tetra_physics(pind(ind_tetr))%gsqg))
 
         !For the remaining three prism vertices (which are equal to the first three shifted to the next phi-plane),
         !get vertices 2, 3 and 4 of tetrahedron ind_tetr+2
@@ -419,9 +419,9 @@ subroutine calc_volume_integrals_in_flux_coordinates
         vertex4 = (/ verts_s(2)-verts_s(1)     ,  verts_theta(2)-verts_theta(1)      , verts_phi(2)-verts_phi(1)/)
 
         !Add the contributions of the remaining three prism vertices to sqrt(g)
-        sqrtg = sqrtg + 1.0_dp/6.0_dp*(tetra_physics(ind_tetr+2)%sqg1 + sum(vertex2*tetra_physics(ind_tetr+2)%gsqg))
-        sqrtg = sqrtg + 1.0_dp/6.0_dp*(tetra_physics(ind_tetr+2)%sqg1 + sum(vertex3*tetra_physics(ind_tetr+2)%gsqg))
-        sqrtg = sqrtg + 1.0_dp/6.0_dp*(tetra_physics(ind_tetr+2)%sqg1 + sum(vertex4*tetra_physics(ind_tetr+2)%gsqg))
+        sqrtg = sqrtg + 1.0_dp/6.0_dp*(tetra_physics(pind(ind_tetr+2))%sqg1 + sum(vertex2*tetra_physics(pind(ind_tetr+2))%gsqg))
+        sqrtg = sqrtg + 1.0_dp/6.0_dp*(tetra_physics(pind(ind_tetr+2))%sqg1 + sum(vertex3*tetra_physics(pind(ind_tetr+2))%gsqg))
+        sqrtg = sqrtg + 1.0_dp/6.0_dp*(tetra_physics(pind(ind_tetr+2))%sqg1 + sum(vertex4*tetra_physics(pind(ind_tetr+2))%gsqg))
 
         !Write the resulting prism volum into the output type
         output%prism_volumes(i) = basic_volume*abs(sqrtg)

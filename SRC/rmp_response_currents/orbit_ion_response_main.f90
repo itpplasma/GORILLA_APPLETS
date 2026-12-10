@@ -14,7 +14,7 @@ module orbit_ion_response_driver_mod
         boole_axi_noise_elec_pot,boole_non_axi_noise_vector_pot,boole_strong_electric_field,boole_magnetic_drift
     use tetra_grid_settings_mod, only: load_tetra_grid_inp,R0_analytic_circ,n_field_periods_manual,grid_kind, &
         a_analytic_circ,sfc_s_min,sfc_s_max,n3
-    use tetra_physics_mod, only: tetra_physics,particle_mass,particle_charge
+    use tetra_physics_mod, only: tetra_physics,particle_mass,particle_charge, pind, tetra_x1
     use tetra_grid_mod, only: tetra_grid
     use ion_reentry_rules_mod, only: reentry_exit_accepted
     use supporting_functions_mod, only: bmod_func,energy_tot_func
@@ -591,7 +591,7 @@ contains
                 geometric=geometric+r0-rnow
             end do
             if(abs(rnow-r0)>1e-8_dp) error stop 'ion injection flux label did not converge'
-            field0=bmod_func(x-tetra_physics(cell)%x1,cell)
+            field0=bmod_func(x-tetra_x1(:,cell),cell)
             vperp=sqrt(2*mu*field0)
             initialized=.false.
             call orbit_timestep_gorilla(x,vpar,vperp,0.0_dp,initialized,cell,face)
@@ -600,12 +600,12 @@ contains
             if(radial_index==probe_sample.and.marker_index==1) then
                 probe_x=x;probe_vpar=vpar;probe_vperp=vperp
                 probe_cell=cell;probe_face=face;probe_initialized=.true.
-                energy0=energy_tot_func([x-tetra_physics(cell)%x1,vpar],-mu,cell)
+                energy0=energy_tot_func([x-tetra_x1(:,cell),vpar],-mu,cell)
                 probe_dt=.01_dp/bg0(6)
                 call orbit_timestep_gorilla(probe_x,probe_vpar,probe_vperp,probe_dt, &
                     probe_initialized,probe_cell,probe_face)
                 if(probe_cell==-1) error stop 'ion conservation probe lost'
-                energy1=energy_tot_func([probe_x-tetra_physics(probe_cell)%x1,probe_vpar],-mu,probe_cell)
+                energy1=energy_tot_func([probe_x-tetra_x1(:,probe_cell),probe_vpar],-mu,probe_cell)
                 max_energy_error=max(max_energy_error,abs(energy1-energy0)/max(abs(energy0),tiny(1.0_dp)))
                 phase0=mmode*theta_sfl(probe_x)+nmode*n_field_periods_manual*probe_x(2)-alpha0
                 max_phase_difference=max(max_phase_difference, &
@@ -758,7 +758,7 @@ contains
             else
                 call sample_background(rnow,current_bg)
             end if
-            field=bmod_func(x-tetra_physics(cell)%x1,cell)
+            field=bmod_func(x-tetra_x1(:,cell),cell)
             max_mu_error=max(max_mu_error,abs(vperp*vperp/(2*field*mu)-1))
             ! Unwrapped radial excursion; the offset is zero without re-entry.
             max_excursion=max(max_excursion,abs(rnow+reentry_offset-r0))
@@ -801,7 +801,7 @@ contains
                 return
             end if
             alpha=mmode*theta_sfl(x)+nmode*n_field_periods_manual*x(2)
-            field=bmod_func(x-tetra_physics(cell)%x1,cell)
+            field=bmod_func(x-tetra_x1(:,cell),cell)
             phase=exp(ii*(wave*rnow+alpha-alpha0))
             call ion_mu_source(current_bg,wave,lambda,mu_ref,field,vpar,phase,clight,actual_source)
             if(outside) then
@@ -849,7 +849,7 @@ contains
                 geometric=geometric+r0-ra
             end do
             if(abs(ra-r0)>1e-8_dp) error stop 'ion injection flux label did not converge'
-            field0=bmod_func(xa-tetra_physics(ca)%x1,ca)
+            field0=bmod_func(xa-tetra_x1(:,ca),ca)
             vpa=sqrt(2*mu*field0);inita=.false.
             call orbit_timestep_gorilla(xa,va,vpa,0.0_dp,inita,ca,fa)
             xb=xa;vpb=vpa;cb=ca;fb=fa;initb=.false.
@@ -929,7 +929,7 @@ contains
                 error stop 'ion orbit lost; state captured; no respawn boundary selected'
             end if
             rnow=flux_radius(x,cell);call sample_background(rnow,current)
-            max_mu_error=max(max_mu_error,abs(vperp*vperp/(2*bmod_func(x-tetra_physics(cell)%x1,cell)*mu)-1))
+            max_mu_error=max(max_mu_error,abs(vperp*vperp/(2*bmod_func(x-tetra_x1(:,cell),cell)*mu)-1))
             max_excursion=max(max_excursion,abs(rnow-r0))
         end subroutine
         subroutine diffuse_a(lag_step)
@@ -990,10 +990,10 @@ contains
             end if
             alpha=mmode*theta_sfl(xa)+nmode*n_field_periods_manual*xa(2)
             phase=exp(ii*(wave*ra+alpha-alpha0))
-            call ion_mu_source(bga,wave,lambda,mu_ref,bmod_func(xa-tetra_physics(ca)%x1,ca),va,phase,clight,srcA)
+            call ion_mu_source(bga,wave,lambda,mu_ref,bmod_func(xa-tetra_x1(:,ca),ca),va,phase,clight,srcA)
             alpha=mmode*theta_sfl(xb)+nmode*n_field_periods_manual*xb(2)
             phase=exp(ii*(wave*rb+alpha-alpha0))
-            call ion_mu_source(bgb,wave,lambda,mu_ref,bmod_func(xb-tetra_physics(cb)%x1,cb),vb,phase,clight,srcB)
+            call ion_mu_source(bgb,wave,lambda,mu_ref,bmod_func(xb-tetra_x1(:,cb),cb),vb,phase,clight,srcB)
         end subroutine
     end subroutine trace_marker_paired
 
@@ -1006,12 +1006,12 @@ contains
         integer :: l
         dist=0;bound=0
         if(cell>0) then
-            scale=2*abs(x)+abs(tetra_physics(cell)%x1)
+            scale=2*abs(x)+abs(tetra_x1(:,cell))
             do l=1,4
-                dist(l)=sum(tetra_physics(cell)%anorm(:,l)*(x-tetra_physics(cell)%x1))
-                bound(l)=sum(abs(tetra_physics(cell)%anorm(:,l))*scale)+abs(tetra_physics(cell)%dist_ref_vec(l))
-                if(l==1) dist(l)=dist(l)+tetra_physics(cell)%dist_ref
-                if(l==1) bound(l)=bound(l)+abs(tetra_physics(cell)%dist_ref)
+                dist(l)=sum(tetra_physics(pind(cell))%anorm(:,l)*(x-tetra_x1(:,cell)))
+                bound(l)=sum(abs(tetra_physics(pind(cell))%anorm(:,l))*scale)+abs(tetra_physics(pind(cell))%dist_ref_vec(l))
+                if(l==1) dist(l)=dist(l)+tetra_physics(pind(cell))%dist_ref
+                if(l==1) bound(l)=bound(l)+abs(tetra_physics(pind(cell))%dist_ref)
             end do
             bound=8*epsilon(1.0_dp)*bound
         end if
@@ -1032,14 +1032,14 @@ contains
         integer :: f
         side=0;distance=0;bound=-1
         if(last_cell<1) return
-        z=x-tetra_physics(last_cell)%x1
+        z=x-tetra_x1(:,last_cell)
         do f=1,4
             if(tetra_grid(last_cell)%neighbour_tetr(f)/=-1) cycle
-            d=sum(tetra_physics(last_cell)%anorm(:,f)*z)
-            if(f==1) d=d+tetra_physics(last_cell)%dist_ref
-            b=sum(abs(tetra_physics(last_cell)%anorm(:,f))*(2*abs(tetra_physics(last_cell)%x1)+abs(z)))
-            if(f==1) b=b+abs(tetra_physics(last_cell)%dist_ref)
-            b=8*epsilon(1.0_dp)*(b+abs(tetra_physics(last_cell)%dist_ref_vec(f)))
+            d=sum(tetra_physics(pind(last_cell))%anorm(:,f)*z)
+            if(f==1) d=d+tetra_physics(pind(last_cell))%dist_ref
+            b=sum(abs(tetra_physics(pind(last_cell))%anorm(:,f))*(2*abs(tetra_x1(:,last_cell))+abs(z)))
+            if(f==1) b=b+abs(tetra_physics(pind(last_cell))%dist_ref)
+            b=8*epsilon(1.0_dp)*(b+abs(tetra_physics(pind(last_cell))%dist_ref_vec(f)))
             if(bound<0.or.abs(d)<abs(distance)) then
                 distance=d;bound=b
             end if
@@ -1080,7 +1080,7 @@ contains
         end do
         if(abs(err)>1e-11_dp) error stop 'ion re-entry flux label did not converge'
         x=xt;cell=c;face=f
-        vperp=sqrt(2*mu*bmod_func(x-tetra_physics(cell)%x1,cell))
+        vperp=sqrt(2*mu*bmod_func(x-tetra_x1(:,cell),cell))
         initialized=.false.;vp=vpar
         call orbit_timestep_gorilla(x,vp,vperp,0.0_dp,initialized,cell,face)
         if(cell==-1.or.vp/=vpar) error stop 'ion re-entry initialization changed the marker'
@@ -1109,13 +1109,13 @@ contains
         real(dp) :: distance
         integer :: neighbour,iper
         if(face==0) return
-        distance=sum(tetra_physics(cell)%anorm(:,face)*(x-tetra_physics(cell)%x1))
-        if(face==1) distance=distance+tetra_physics(cell)%dist_ref
+        distance=sum(tetra_physics(pind(cell))%anorm(:,face)*(x-tetra_x1(:,cell)))
+        if(face==1) distance=distance+tetra_physics(pind(cell))%dist_ref
         ! Within the kick's face-convergence tolerance (1e-10 dist_ref), the
         ! displacement routine already chose the cell from the traced-time normal
         ! velocity; a handover there would undo that choice. Only a marker
         ! outside its entry face beyond that tolerance belongs to the neighbour.
-        if(distance>=-1.0e-10_dp*abs(tetra_physics(cell)%dist_ref)) return
+        if(distance>=-1.0e-10_dp*abs(tetra_physics(pind(cell))%dist_ref)) return
         call pusher_handover2neighbour(cell,neighbour,face,x,iper)
         if(neighbour<1) error stop 'ion diffusion handover across the mesh boundary'
         cell=neighbour
@@ -1207,7 +1207,7 @@ contains
     real(dp) function flux_radius(position,cell) result(radius)
         real(dp),intent(in) :: position(3)
         integer,intent(in) :: cell
-        radius=flux_label(abs(tetra_physics(cell)%Aphi1+sum(tetra_physics(cell)%gAphi*(position-tetra_physics(cell)%x1))))
+        radius=flux_label(abs(tetra_physics(pind(cell))%Aphi1+sum(tetra_physics(pind(cell))%gAphi*(position-tetra_x1(:,cell)))))
     end function
     real(dp) function flux_label(psi) result(radius)
         real(dp),intent(in) :: psi

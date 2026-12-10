@@ -182,7 +182,7 @@ end subroutine parallelised_particle_pushing
 subroutine orbit_timestep_gorilla_self_consistent_ef(x,vpar,vperp,t,particle_status,ind_tetr,iface, n,local_tetr_moments, &
                                 local_counter,species, j, t_step_s, k, boole_diffusion_coefficient,local_rr)
 
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, tetra_x1
     use gorilla_settings_mod, only: optional_quantities_type
     use supporting_functions_mod, only: vperp_func
     use gorilla_applets_types_mod, only: counter_t, particle_status_t, start, s, in, time_t, maximum_s, weights
@@ -242,7 +242,7 @@ subroutine orbit_timestep_gorilla_self_consistent_ef(x,vpar,vperp,t,particle_sta
     endif
 
     if(t%step.eq.0.0_dp) return !Exit the subroutine after initialization, if time step equals zero
-    if(particle_status%initialized) z_save = x-tetra_physics(ind_tetr)%x1
+    if(particle_status%initialized) z_save = x-tetra_x1(:,ind_tetr)
     call initialize_constants_of_motion(vperp,z_save,ind_tetr,perpinv)
     t%remain = t%step
     boole_t_finished = .false.

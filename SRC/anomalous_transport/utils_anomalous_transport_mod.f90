@@ -215,7 +215,7 @@ subroutine orbit_timestep_anomalous_transport(x, vpar, vperp, t, particle_status
 ! Simplified orbit timestep for anomalous transport.
 ! Performs guiding-center orbit integration without self-consistent EF specific parts.
 !
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use gorilla_settings_mod, only: optional_quantities_type
     use supporting_functions_mod, only: vperp_func
     use gorilla_applets_types_mod, only: counter_t, particle_status_t, start, in, time_t, s, weights
@@ -255,7 +255,7 @@ subroutine orbit_timestep_anomalous_transport(x, vpar, vperp, t, particle_status
     endif
 
     if (t%step.eq.0.0_dp) return
-    if (particle_status%initialized) z_save = x - tetra_physics(ind_tetr)%x1
+    if (particle_status%initialized) z_save = x - tetra_x1(:,ind_tetr)
     call initialize_constants_of_motion(vperp, z_save, ind_tetr, perpinv)
 
     t%remain = t%step
@@ -302,8 +302,8 @@ subroutine orbit_timestep_anomalous_transport(x, vpar, vperp, t, particle_status
 
                 ! Compute normalized radial coordinate s from poloidal flux at current position
                 ! Use current tetrahedron (ind_tetr) and recompute local coordinates
-                z_local = x - tetra_physics(ind_tetr)%x1
-                local_poloidal_flux = tetra_physics(ind_tetr)%Aphi1 + sum(tetra_physics(ind_tetr)%gAphi*z_local)
+                z_local = x - tetra_x1(:,ind_tetr)
+                local_poloidal_flux = tetra_physics(pind(ind_tetr))%Aphi1 + sum(tetra_physics(pind(ind_tetr))%gAphi*z_local)
                 s_local = normalised_poloidal_flux(local_poloidal_flux)
 
                 !$omp critical
@@ -473,7 +473,7 @@ subroutine scan_anomalous_transport
     use gorilla_applets_types_mod, only: in
     use tetra_grid_mod, only: nvert
     use tetra_grid_settings_mod, only: grid_kind, grid_size, n_extra_rings
-    use tetra_physics_mod, only: phi_elec, make_tetra_physics
+    use tetra_physics_mod, only: phi_elec, make_tetra_physics, pind, tetra_x1
     use gorilla_settings_mod, only: coord_system
     use field_mod, only: ipert
 
@@ -658,7 +658,7 @@ subroutine update_scan_variable(i_scan_option, scan_value, eps_Phi, phi_elec_ori
 !
     use tetra_grid_mod, only: nvert, make_tetra_grid
     use tetra_grid_settings_mod, only: set_n2, set_n3
-    use tetra_physics_mod, only: phi_elec, make_tetra_physics
+    use tetra_physics_mod, only: phi_elec, make_tetra_physics, pind, tetra_x1
     use tetra_physics_poly_precomp_mod, only: make_precomp_poly
     use gorilla_settings_mod, only: coord_system, boole_grid_for_find_tetra
     use field_mod, only: ipert
@@ -696,7 +696,7 @@ subroutine rebuild_grid_and_physics()
 ! Rebuilds the tetrahedral grid and associated physics after changing grid parameters.
 !
     use tetra_grid_mod, only: make_tetra_grid, verts_rphiz
-    use tetra_physics_mod, only: make_tetra_physics
+    use tetra_physics_mod, only: make_tetra_physics, pind, tetra_x1
     use tetra_physics_poly_precomp_mod, only: make_precomp_poly
     use gorilla_settings_mod, only: coord_system, boole_grid_for_find_tetra
     use field_mod, only: ipert
@@ -737,7 +737,7 @@ subroutine apply_phi_perturbation(eps_Phi)
 !
     use tetra_grid_mod, only: nvert
     use tetra_grid_settings_mod, only: grid_kind, grid_size, n_extra_rings
-    use tetra_physics_mod, only: phi_elec
+    use tetra_physics_mod, only: phi_elec, pind, tetra_x1
 
     real(dp), intent(in) :: eps_Phi
 
@@ -779,7 +779,7 @@ subroutine set_starting_positions_point_source(rand_matrix, species_in)
 !
     use gorilla_applets_types_mod, only: in, start, g, s
     use utils_data_pre_and_post_processing_mod, only: normalised_poloidal_flux
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use find_tetra_mod, only: find_tetra
 
     real(dp), dimension(:,:,:), intent(in) :: rand_matrix
@@ -820,10 +820,10 @@ subroutine set_starting_positions_point_source(rand_matrix, species_in)
         s%s0 = 0.5_dp
     else
         ! Compute local coordinates within tetrahedron
-        z_save = x0 - tetra_physics(ind_tetr)%x1
+        z_save = x0 - tetra_x1(:,ind_tetr)
 
         ! Compute poloidal flux at this position
-        local_poloidal_flux = tetra_physics(ind_tetr)%Aphi1 + sum(tetra_physics(ind_tetr)%gAphi * z_save)
+        local_poloidal_flux = tetra_physics(pind(ind_tetr))%Aphi1 + sum(tetra_physics(pind(ind_tetr))%gAphi * z_save)
 
         ! Normalize to get s coordinate (no square root)
         s%s0 = normalised_poloidal_flux(local_poloidal_flux)
@@ -842,7 +842,7 @@ subroutine set_rest_of_start_type(rand_matrix)
 ! Copied from utils_data_pre_and_post_processing_mod to allow customization.
 !
     use gorilla_applets_types_mod, only: in, start
-    use tetra_physics_mod, only: cm_over_e, particle_charge, particle_mass
+    use tetra_physics_mod, only: cm_over_e, particle_charge, particle_mass, pind, tetra_x1
     use gorilla_applets_settings_mod, only: i_option
     use constants, only: echarge,ame,clight
     use constants, only: ev2erg

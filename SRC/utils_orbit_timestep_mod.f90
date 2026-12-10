@@ -36,7 +36,7 @@ end subroutine stop_touched_tetr_tracking
 
 subroutine identify_particles_entering_annulus(x,local_counter,boole_lost_inside)
 
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use gorilla_applets_types_mod, only: counter_t, g
 
     real(dp), dimension(3), intent(in) :: x
@@ -60,7 +60,7 @@ subroutine place_particle_on_grid(x,vpar,vperp,ind_tetr,iface,z_save)
 
     use orbit_timestep_gorilla_mod, only: check_coordinate_domain
     use find_tetra_mod, only: find_tetra
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
 
     real(dp), dimension(3), intent(inout) :: x
     real(dp), intent(in)                  :: vpar, vperp
@@ -69,7 +69,7 @@ subroutine place_particle_on_grid(x,vpar,vperp,ind_tetr,iface,z_save)
 
     call check_coordinate_domain(x) !Check coordinate domain (optionally perform modulo operation)
     call find_tetra(x,vpar,vperp,ind_tetr,iface) !Find tetrahedron index and face index for position x
-    if (ind_tetr.ne.-1) z_save = x-tetra_physics(ind_tetr)%x1
+    if (ind_tetr.ne.-1) z_save = x-tetra_x1(:,ind_tetr)
 
 end subroutine place_particle_on_grid
 
@@ -248,7 +248,7 @@ subroutine calc_particle_weights_and_jperp(n,z_save,vpar,vperp,ind_tetr, species
     !(used e.g. by SCEF, where the source normalisation would be shifted by Phi).
 
     use gorilla_applets_types_mod, only: in, start, weights, g
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use constants, only: ev2erg, pi
     use volume_integrals_and_sqrt_g_mod, only: sqrt_g
     use supporting_functions_mod, only: bmod_func
@@ -275,7 +275,7 @@ subroutine calc_particle_weights_and_jperp(n,z_save,vpar,vperp,ind_tetr, species
     m = start%particle_mass(species)
     r = z_save(1)
     z = z_save(3)
-    x_global = z_save + tetra_physics(ind_tetr)%x1
+    x_global = z_save + tetra_x1(:,ind_tetr)
 
     !Physical density and temperature, optionally with linear radial profiles
     !(for delta-f, the density gradient enters through adapt_weights_delta_f instead).
@@ -290,12 +290,12 @@ subroutine calc_particle_weights_and_jperp(n,z_save,vpar,vperp,ind_tetr, species
 
     !Spatial Jacobian
     if (coord_system.eq.2) then
-        J_x = abs(tetra_physics(ind_tetr)%sqg1 + sum(tetra_physics(ind_tetr)%gsqg*z_save))
+        J_x = abs(tetra_physics(pind(ind_tetr))%sqg1 + sum(tetra_physics(pind(ind_tetr))%gsqg*z_save))
     elseif (in%boole_refined_sqrt_g) then
         J_x = (sqrt_g(ind_tetr,1)+r*sqrt_g(ind_tetr,2)+z*sqrt_g(ind_tetr,3))/ &
             & (sqrt_g(ind_tetr,4)+r*sqrt_g(ind_tetr,5)+z*sqrt_g(ind_tetr,6))
     else
-        J_x = r + tetra_physics(ind_tetr)%x1(1)
+        J_x = r + tetra_x1(1,ind_tetr)
     endif
 
     !Sampling densities of the markers
@@ -313,7 +313,7 @@ subroutine calc_particle_weights_and_jperp(n,z_save,vpar,vperp,ind_tetr, species
         energy_erg = start%energy(n,species)*ev2erg
         pdf_energy_erg = evaluate_distribution_1d(start%dist_energy, start%energy(n,species))/ev2erg
         if (boole_include_potential) then
-            Phi_elec = tetra_physics(ind_tetr)%Phi1 + sum(tetra_physics(ind_tetr)%gPhi*z_save)
+            Phi_elec = tetra_physics(pind(ind_tetr))%Phi1 + sum(tetra_physics(pind(ind_tetr))%gPhi*z_save)
         else
             Phi_elec = 0.0_dp
         endif
@@ -361,7 +361,7 @@ function calc_radial_coordinate(ind_tetr, z_save) result(s_value)
     !coordinates, the normalised poloidal flux for axisymmetric devices in cylindrical coordinates
 
     use utils_data_pre_and_post_processing_mod, only: normalised_poloidal_flux
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use gorilla_settings_mod, only: coord_system
     use tetra_grid_settings_mod, only: grid_kind
 
@@ -370,9 +370,9 @@ function calc_radial_coordinate(ind_tetr, z_save) result(s_value)
     real(dp) :: s_value
 
     if (coord_system == 2) then
-        s_value = tetra_physics(ind_tetr)%x1(1) + z_save(1)
+        s_value = tetra_x1(1,ind_tetr) + z_save(1)
     else if (grid_kind /= 3) then
-        s_value = normalised_poloidal_flux(tetra_physics(ind_tetr)%Aphi1 + sum(tetra_physics(ind_tetr)%gAphi*z_save))
+        s_value = normalised_poloidal_flux(tetra_physics(pind(ind_tetr))%Aphi1 + sum(tetra_physics(pind(ind_tetr))%gAphi*z_save))
     else
         print*, 'Error in calc_radial_coordinate: Computing radial coordinate from A_phi is only valid for &
                 &axisymmetric devices. For stellarators (grid_kind=3), use flux coordinates (coord_system=2).'

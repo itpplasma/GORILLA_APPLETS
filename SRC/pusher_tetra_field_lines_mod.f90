@@ -36,7 +36,7 @@ module pusher_tetra_field_lines_mod
 !
         subroutine initialize_pusher_tetra_field_lines(ind_tetr_inout,x,iface,vpar,t_remain_in)
 !
-            use tetra_physics_mod, only: tetra_physics, sign_sqg
+            use tetra_physics_mod, only: tetra_physics, sign_sqg, pind, tetra_x1
 !
             implicit none
 !
@@ -54,7 +54,7 @@ module pusher_tetra_field_lines_mod
 !
             !z_init(1:3): position relative to the 1st vertex of the tetrahedron (new origin)
             !x is the entry point of the particle into the tetrahedron in (R,phi,z)-coordinates
-            z_init(1:3)=x-tetra_physics(ind_tetr)%x1
+            z_init(1:3)=x-tetra_x1(:,ind_tetr)
 !
             z_init(4)=vpar
 !
@@ -63,7 +63,7 @@ module pusher_tetra_field_lines_mod
             iface_init = iface
 !
             !Tetrahedron constants
-            dt_dtau_const = tetra_physics(ind_tetr)%dt_dtau_const
+            dt_dtau_const = tetra_physics(pind(ind_tetr))%dt_dtau_const
 !
             !Multiply with sign of rhs - ensures that tau is ALWAYS positive inside the algorithm
             dt_dtau_const = dt_dtau_const*dble(sign_rhs)
@@ -75,7 +75,7 @@ module pusher_tetra_field_lines_mod
         subroutine pusher_tetra_field_lines(ind_tetr_inout,iface,x,vpar,z_save,t_remain_in,t_pass, &
                         & boole_t_finished,iper_phi)
 !
-            use tetra_physics_mod, only: tetra_physics
+            use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
             use gorilla_diag_mod,  only: diag_pusher_tetry_poly
             use pusher_tetra_func_mod, only: pusher_handover2neighbour
 !
@@ -169,7 +169,7 @@ if(diag_pusher_tetry_poly) then
 endif
 !
             !Final processing
-            x=z(1:3)+tetra_physics(ind_tetr)%x1
+            x=z(1:3)+tetra_x1(:,ind_tetr)
             vpar=z(4)
 !
             !Compute passing time dependent
@@ -217,7 +217,7 @@ if(diag_pusher_tetry_poly) print *, 'tau until t finished',tau
                     boole_t_finished = .true.
                     
                     z_save = z(1:3)
-                    x=z(1:3)+tetra_physics(ind_tetr)%x1
+                    x=z(1:3)+tetra_x1(:,ind_tetr)
                     vpar=z(4)
 !
                     t_pass = t_remain
@@ -353,7 +353,7 @@ if(diag_pusher_tetry_poly) print *, 'Error: distance'
 !
         subroutine analytic_coeff_without_precomp(boole_faces,z,coef_mat)
 !
-            use tetra_physics_mod, only: tetra_physics,cm_over_e
+            use tetra_physics_mod, only: tetra_physics,cm_over_e, pind, tetra_x1
             use constants, only: clight
             use poly_without_precomp_mod1
 !
@@ -367,25 +367,25 @@ if(diag_pusher_tetry_poly) print *, 'Error: distance'
             double precision, dimension(4,2)      :: coef_mat
 !
             amat = 0.d0
-            amat(1:3,4) = tetra_physics(ind_tetr)%curlA
+            amat(1:3,4) = tetra_physics(pind(ind_tetr))%curlA
 !
             !Multiply amat with appropriate sign (which ensures that tau remains positive inside the algorithm)
             amat = amat * dble(sign_rhs)
 !
-            dist1= -tetra_physics(ind_tetr)%dist_ref
+            dist1= -tetra_physics(pind(ind_tetr))%dist_ref
 !
             boole_faces_not = .not.boole_faces
 !
                 do n = 1,4
                     if(boole_faces_not(n)) cycle
-                    coef_mat(n,1)=sum(tetra_physics(ind_tetr)%anorm(:,n)*z(1:3))
+                    coef_mat(n,1)=sum(tetra_physics(pind(ind_tetr))%anorm(:,n)*z(1:3))
                 enddo
                 coef_mat(1,1)=coef_mat(1,1)-dist1
 
                 amat_in_z = matmul(amat,z)
                 do n = 1,4
                     if(boole_faces_not(n)) cycle
-                    coef_mat(n,2) = sum(tetra_physics(ind_tetr)%anorm(:,n)*amat_in_z(1:3))
+                    coef_mat(n,2) = sum(tetra_physics(pind(ind_tetr))%anorm(:,n)*amat_in_z(1:3))
                 enddo
 !
         end subroutine analytic_coeff_without_precomp
@@ -429,7 +429,7 @@ if(diag_pusher_tetry_poly) print *, 'Error: distance'
 !    
     function normal_distance_func(z123,iface)
 !
-        use tetra_physics_mod, only: tetra_physics
+        use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
 !
         implicit none
 !
@@ -437,9 +437,9 @@ if(diag_pusher_tetry_poly) print *, 'Error: distance'
         double precision, dimension(3),intent(in)   :: z123
         double precision                            :: normal_distance_func,dist1
 !
-        dist1= -tetra_physics(ind_tetr)%dist_ref
+        dist1= -tetra_physics(pind(ind_tetr))%dist_ref
 !
-        normal_distance_func=sum(z123*tetra_physics(ind_tetr)%anorm(:,iface))
+        normal_distance_func=sum(z123*tetra_physics(pind(ind_tetr))%anorm(:,iface))
         if(iface.eq.1) normal_distance_func=normal_distance_func-dist1   !Correction for the one plane that is not lying in the first vertex
 !        
     end function normal_distance_func
