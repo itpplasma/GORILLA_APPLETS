@@ -3,9 +3,9 @@ module orbit_ion_response_driver_mod
     ! Energy is closed at each GLOBAL magnetic moment before mu integration.
     use, intrinsic :: iso_fortran_env, only: dp=>real64
     use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
-    use omp_lib, only: omp_get_wtime
+    use omp_lib, only: omp_get_wtime,omp_get_max_threads
     use cylindrical_ion_mu_response_mod, only: ion_mu_source,ion_mu_deposit,assemble_cylindrical_ion_mu, &
-        assemble_diffused_ion_mu
+        assemble_diffused_ion_mu,ion_mu_geometry,ion_mu_source_geometry
     use cylindrical_ion_response_mod, only: perpendicular_rule
     use cylindrical_electron_response_mod, only: close_energy_response
     use orbit_timestep_gorilla_mod, only: initialize_gorilla,orbit_timestep_gorilla
@@ -15,12 +15,15 @@ module orbit_ion_response_driver_mod
     use tetra_grid_settings_mod, only: load_tetra_grid_inp,R0_analytic_circ,n_field_periods_manual,grid_kind, &
         a_analytic_circ,sfc_s_min,sfc_s_max,n3
     use tetra_physics_mod, only: tetra_physics,particle_mass,particle_charge, pind, tetra_x1
-    use tetra_grid_mod, only: tetra_grid
+    use tetra_grid_mod, only: tetra_grid,verts_sthetaphi,verts_rphiz
+    use magdata_in_symfluxcoor_mod, only: raxis,zaxis,psipol_max,psitor_max
+    use magdata_in_symfluxcoordinates_mod, only: magdata_in_symfluxcoord_ext
     use ion_reentry_rules_mod, only: reentry_exit_accepted
     use supporting_functions_mod, only: bmod_func,energy_tot_func
     use field_analytic_circ_mod, only: psi_pol_analytic_circ
     use collis_ions, only: exact_ou_velocity,getran
     use pusher_tetra_func_mod, only: pusher_handover2neighbour
+    use find_tetra_mod, only: find_tetra_hint
     use anomalous_transport_displacement_mod, only: anomalous_transport_displacement,compute_diffusion_cholesky
     implicit none
     private
@@ -78,15 +81,40 @@ module orbit_ion_response_driver_mod
     character(1024) :: outer_field_file=''
     real(dp) :: outer_switch_cm=0
     logical :: outer_active=.false.
-    integer :: outer_points=0,outer_histories=0,probe_sample=1
+    integer :: outer_points=0,outer_histories=0,probe_sample=1,probes_lost=0
     real(dp),allocatable :: outer_bg(:,:)
     complex(dp),allocatable :: outer_phi(:)
     real(dp) :: outer_history_time=0,outer_outside_time=0
+    ! EFIT equilibrium (grid_kind 2): flux table psi_pol -> KIM r_eff and s from ion_flux_table.dat,
+    ! straight-field-line angle by Newton on the symmetry-flux-coordinate tables, and the mode
+    ! numbers of the perturbation phase in GORILLA's (theta*, phi) (0: KIM's m, n).
+    ! poloidal_sampling: 1 uniform geometric angle about the magnetic axis, 2 volume-weighted theta*.
+    logical :: efit=.false.
+    integer :: orbit_mmode=0,orbit_nmode=0,poloidal_sampling=1
+    integer,parameter :: theta_table_points=2048
+    real(dp) :: flux_s(8193)
+    real(dp),allocatable :: theta_cdf(:)
+    ! Last (s, theta*) of the marker being traced: Newton start for its next position. Reset per
+    ! marker, so results do not depend on how markers are distributed over threads.
+    real(dp) :: theta_cache(2)=0
+    logical :: theta_cache_valid=.false.
+    ! EFIT options. local_kperp: gyroaverages of the actual path use the local radial wavenumber
+    ! k_r |grad r_eff| (the binormal part stays k_s; k_s rho << 1). sideband_max (output only):
+    ! the actual-path response is also projected onto theta* harmonics m'=m+shift (GORILLA angle),
+    ! |shift| <= sideband_max, with uniform-theta* weights (ion_sidebands.bin).
+    logical :: local_kperp=.false.
+    integer :: sideband_max=0
+    ! |grad s| at this thread's last converged theta* inversion (newton_theta).
+    real(dp) :: last_grad_s=0
+    !$OMP THREADPRIVATE(theta_cdf,theta_cache,theta_cache_valid,last_grad_s)
+    complex(dp),allocatable :: sidebands(:,:,:,:,:),sideband_mean(:,:,:,:),sideband_batches(:,:,:,:,:)
+    ! Start-point |grad r_eff| range and largest relative difference to the mesh's |grad psi| dr/dpsi.
+    real(dp) :: metric_range(2)=[huge(1.0_dp),-huge(1.0_dp)],metric_mesh_difference=0
     namelist /ion_orbit_response/ radial_samples,markers,batches,n_mu,seed,lag_nu,nu_dt,phase_step, &
         mu_reference_scale,cylinder_only,prefix_lag_nu,radial_sample_shift_cm, &
         anomalous_diffusion_coefficient,diffusion_step_cm,diffusion_reference_check,paired_diffusion, &
         radial_sample_first,radial_sample_last,sample_streams,raw_binary,debug_marker,radial_reentry, &
-        edge_loss,outer_field_file,outer_switch_cm
+        edge_loss,outer_field_file,outer_switch_cm,orbit_mmode,orbit_nmode,poloidal_sampling,local_kperp,sideband_max
     complex(dp),allocatable :: exact0(:,:,:),bare0(:,:,:),cylinder_closed0(:,:,:)
     complex(dp),allocatable :: corrections0(:,:,:,:),mean0(:,:,:),batches0(:,:,:,:),integrated_exact0(:,:,:)
     complex(dp),allocatable :: prefix_corrections0(:,:,:,:),prefix_mean0(:,:,:),prefix_batches0(:,:,:,:)
@@ -97,7 +125,13 @@ module orbit_ion_response_driver_mod
     real(dp),allocatable :: bg(:,:),wave(:),nodes(:),weights(:)
     integer,allocatable :: seed_array(:)
     real(dp) :: bg0(14),reference_bg(14),mu_ref,lambda,r0,closure_error,rcond,mesh_seconds,start_time
+    ! Radial samples are traced in parallel (trace_sample); each thread keeps its own sample state
+    ! and buffers its per-history output lines, written in sample order.
+    character(len=:),allocatable :: edge_lines,reentry_lines
+    !$OMP THREADPRIVATE(r0,bg0,edge_lines,reentry_lines)
     real(dp) :: max_energy_error=0,max_reversal_error=0,max_mu_error=0,max_excursion=0,max_phase_difference=0
+    ! Check of the phase orientation (EFIT and circle): E x B phase rate of a resting ion over KIM's omega_E.
+    real(dp) :: exb_ratio_range(2)=[huge(1.0_dp),-huge(1.0_dp)]
     real(dp) :: mass_from_background,charge_from_background
     complex(dp),allocatable :: exact(:,:,:),bare(:,:,:),cylinder_closed(:,:,:),closed(:,:,:)
     complex(dp),allocatable :: corrections(:,:,:,:),mean_result(:,:,:),batch_results(:,:,:,:)
@@ -110,6 +144,10 @@ module orbit_ion_response_driver_mod
     integer :: progress,diagnostics,closure_unit,prefix_closure_unit,paired_unit,prefix_checkpoint_count=0
 contains
     subroutine run_orbit_ion_response()
+        integer :: isample
+        logical :: threaded
+        complex(dp),allocatable :: acc(:,:,:,:),acc_prefix(:,:,:,:),acc0(:,:,:,:),acc_prefix0(:,:,:,:)
+        complex(dp),allocatable :: sacc(:,:,:,:,:)
     call get_command_argument(1,input_path)
     call get_command_argument(2,output_path)
     call get_command_argument(3,arg)
@@ -179,8 +217,12 @@ contains
     mesh_seconds=0
     if(.not.cylinder_only) then
         call load_gorilla_inp();call load_tetra_grid_inp()
-        if(grid_kind/=5.or.coord_system/=1.or.ipusher/=2) &
-            error stop 'ion benchmark requires analytic-circular cylindrical-coordinate polynomial pusher'
+        if((grid_kind/=5.and.grid_kind/=2).or.coord_system/=1.or.ipusher/=2) &
+            error stop 'ion benchmark requires analytic-circular or EFIT cylindrical-coordinate polynomial pusher'
+        efit=grid_kind==2
+        if(efit.and.(anomalous_diffusion_coefficient>0.or.paired_diffusion.or.radial_reentry.or. &
+            radial_sample_shift_cm/=0)) error stop 'EFIT geometry: no diffusion, re-entry or radial shift'
+        if(poloidal_sampling/=1.and.(.not.efit.or.poloidal_sampling/=2)) error stop 'invalid poloidal_sampling'
         if(boole_helical_pert.or.boole_pert_from_mephit.or.boole_axi_noise_vector_pot.or. &
             boole_axi_noise_elec_pot.or.boole_non_axi_noise_vector_pot) &
             error stop 'linear ion response requires an unperturbed equilibrium orbit field'
@@ -196,10 +238,17 @@ contains
                 abs(charge_from_background/particle_charge-1)>256*epsilon(1.0_dp)) &
                 error stop 'GORILLA pusher species differs from exported ion species'
         end do
-        do j=1,flux_points
-            flux_r(j)=1+(a_analytic_circ-1)*real(j-1,dp)/(flux_points-1)
-            flux_psi(j)=abs(psi_pol_analytic_circ(flux_r(j)))
-        end do
+        if(efit) then
+            call read_flux_table()
+        else
+            do j=1,flux_points
+                flux_r(j)=1+(a_analytic_circ-1)*real(j-1,dp)/(flux_points-1)
+                flux_psi(j)=abs(psi_pol_analytic_circ(flux_r(j)))
+            end do
+        end if
+        if(orbit_mmode==0.and.orbit_nmode==0) then
+            orbit_mmode=mmode;orbit_nmode=nmode
+        end if
         if(anomalous_diffusion_coefficient>0) then
             ! Reflect inside the mesh-contained annulus (same construction as the
             ! electron provider): inner vertex circle and outer polygon apothem.
@@ -211,9 +260,14 @@ contains
         end if
         if(edge_loss) then
             ! Radial boundary vertex circles, used to tell the inner from the outer exit.
-            reentry_vertex=sqrt([sfc_s_min,sfc_s_max]*(R0_analytic_circ-sqrt(R0_analytic_circ**2 &
-                -a_analytic_circ**2))*(2*R0_analytic_circ-[sfc_s_min,sfc_s_max]*(R0_analytic_circ &
-                -sqrt(R0_analytic_circ**2-a_analytic_circ**2))))
+            if(efit) then
+                ! EFIT: flux radii of the boundary surfaces; the exit side compares flux radii.
+                reentry_vertex=[r_of_s(sfc_s_min),r_of_s(sfc_s_max)]
+            else
+                reentry_vertex=sqrt([sfc_s_min,sfc_s_max]*(R0_analytic_circ-sqrt(R0_analytic_circ**2 &
+                    -a_analytic_circ**2))*(2*R0_analytic_circ-[sfc_s_min,sfc_s_max]*(R0_analytic_circ &
+                    -sqrt(R0_analytic_circ**2-a_analytic_circ**2))))
+            end if
             open(newunit=edge_unit,file='ion_edge_histories.dat',status='new')
             write(edge_unit,'(a)') '# mu_node radial_sample marker r0_cm lambda u0_over_vT theta0 '// &
                 'dr_at_lag/8 dr_at_lag/4 dr_at_lag/2 dr_at_lag r_min r_max loss_time_nu(-1:none) loss_side(1 inner,2 outer)'
@@ -233,7 +287,14 @@ contains
                 'lambda u0_over_vT reentries'
         end if
     end if
+    if((local_kperp.or.sideband_max/=0).and..not.efit) error stop 'local_kperp and sidebands need the EFIT geometry'
+    if(sideband_max<0) error stop 'invalid sideband_max'
     d=2*M+1
+    if(sideband_max>0) then
+        allocate(sidebands(d,d,4,batches,-sideband_max:sideband_max),sideband_mean(d,d,4,-sideband_max:sideband_max), &
+            sideband_batches(d,d,4,batches,-sideband_max:sideband_max))
+        sideband_mean=0;sideband_batches=0
+    end if
     allocate(wave(d),corrections(d,d,9,batches),mean_result(d,d,4),batch_results(d,d,4,batches))
     allocate(projection(d),sample_result(d,d,9),integrated_exact(d,d,4))
     wave=2*pi*real([(j-M-1,j=1,d)],dp)/L
@@ -271,6 +332,10 @@ contains
     open(newunit=closure_unit,file='ion_mu_closure.dat',status='new')
     write(closure_unit,'(a)') '# node lambda weight mean_closure_residual mean_rcond'
     start_time=omp_get_wtime()
+    ! Threads only with per-sample random streams and without diffusion (shared kick state).
+    threaded=sample_streams.and.anomalous_diffusion_coefficient<=0.and..not.paired_diffusion
+    if(omp_get_max_threads()>1.and..not.threaded) print '(a)', &
+        'orbit ion response: radial samples traced serially (needs sample_streams, no diffusion)'
     do imu=1,n_mu
         lambda=nodes(imu)
         call assemble_cylindrical_ion_mu(bg,M,L,clight,lambda,mu_ref,model,exact,bare,refinement)
@@ -290,41 +355,43 @@ contains
         if(model==1) call close_energy_response(bare,cylinder_closed,closure_error,rcond)
         corrections=0
         if(prefix_lag_nu>0) prefix_corrections=0
-        do ir=radial_sample_first,radial_sample_last
-            r0=bg(1,1)+(ir-.5_dp)*L/radial_samples+radial_sample_shift_cm
-            if(sample_streams) then
-                seed_array=seed+1000003*imu+7919*ir
-                call random_seed(put=seed_array)
+        if(sideband_max>0) sidebands=0
+        ! Samples in parallel (sample streams, no diffusion); sums and output in sample order,
+        ! so results do not depend on the number of threads.
+        !$OMP PARALLEL DEFAULT(SHARED) PRIVATE(isample,acc,acc_prefix,acc0,acc_prefix0,sacc) IF(threaded)
+        allocate(acc(d,d,9,batches),acc_prefix(d,d,9,batches))
+        if(sideband_max>0) then
+            allocate(sacc(d,d,4,batches,-sideband_max:sideband_max))
+        else
+            allocate(sacc(0,0,0,0,0))
+        end if
+        if(paired_diffusion) then
+            allocate(acc0(d,d,9,batches),acc_prefix0(d,d,9,batches))
+        else
+            allocate(acc0(0,0,0,0),acc_prefix0(0,0,0,0))
+        end if
+        edge_lines='';reentry_lines=''
+        !$OMP DO ORDERED SCHEDULE(DYNAMIC,1)
+        do isample=radial_sample_first,radial_sample_last
+            call trace_sample(isample,acc,acc_prefix,acc0,acc_prefix0,sacc)
+            !$OMP ORDERED
+            corrections=corrections+acc
+            if(sideband_max>0) sidebands=sidebands+sacc
+            if(prefix_lag_nu>0) prefix_corrections=prefix_corrections+acc_prefix
+            if(paired_diffusion) then
+                corrections0=corrections0+acc0
+                prefix_corrections0=prefix_corrections0+acc_prefix0
             end if
-            call sample_background(r0,bg0)
-            projection=exp(-ii*wave*r0)/real(radial_samples*markers/batches,dp)
-            do im=1,markers
-                if(paired_diffusion) then
-                    call trace_marker_paired(ir,im,sample_result,prefix_sample,sample0,prefix_sample0)
-                else
-                    call trace_marker(ir,im,sample_result,prefix_sample)
-                end if
-                ib=mod(im-1,batches)+1
-                if(paired_diffusion) then
-                    do k=1,9
-                        do col=1,d
-                            corrections0(:,col,k,ib)=corrections0(:,col,k,ib)+projection*sample0(:,col,k)
-                            prefix_corrections0(:,col,k,ib)=prefix_corrections0(:,col,k,ib) &
-                                +projection*prefix_sample0(:,col,k)
-                        end do
-                    end do
-                end if
-                do k=1,9
-                    do col=1,d
-                        corrections(:,col,k,ib)=corrections(:,col,k,ib)+projection*sample_result(:,col,k)
-                        if(prefix_lag_nu>0) prefix_corrections(:,col,k,ib)= &
-                            prefix_corrections(:,col,k,ib)+projection*prefix_sample(:,col,k)
-                    end do
-                end do
-            end do
-            write(progress,'(2i8,es24.16)') imu,ir,omp_get_wtime()-start_time
+            if(len(edge_lines)>0) write(edge_unit,'(a)') edge_lines(1:len(edge_lines)-1)
+            if(len(reentry_lines)>0) write(reentry_unit,'(a)') reentry_lines(1:len(reentry_lines)-1)
+            edge_lines='';reentry_lines=''
+            write(progress,'(2i8,es24.16)') imu,isample,omp_get_wtime()-start_time
             flush(progress)
+            !$OMP END ORDERED
         end do
+        !$OMP END DO
+        deallocate(acc,acc_prefix,acc0,acc_prefix0,sacc)
+        !$OMP END PARALLEL
         closure_error=0;rcond=1
         if(model==1) then
             call close_energy_response(bare+sum(corrections,dim=4)/batches,closed,closure_error,rcond)
@@ -344,6 +411,15 @@ contains
                 batch_results(:,:,:,ib)=batch_results(:,:,:,ib)+weights(imu)*(exact+corrections(:,:,1:4,ib))
             end if
         end do
+        if(sideband_max>0) then
+            ! Unclosed channels 1:4; the cylinder (exact) part has no sidebands.
+            sideband_mean=sideband_mean+weights(imu)*sum(sidebands,dim=4)/batches
+            sideband_batches=sideband_batches+weights(imu)*sidebands
+            sideband_mean(:,:,:,0)=sideband_mean(:,:,:,0)+weights(imu)*exact
+            do ib=1,batches
+                sideband_batches(:,:,:,ib,0)=sideband_batches(:,:,:,ib,0)+weights(imu)*exact
+            end do
+        end if
         if(prefix_lag_nu>0) then
             closure_error=0;rcond=1
             if(model==1) then
@@ -415,6 +491,13 @@ contains
             call write_response(trim(arg),prefix_batches(:,:,:,ib))
         end do
     end if
+    if(sideband_max>0) then
+        ! int32 d, batches, sideband_max, mmode, orbit_mmode; complex128 mean(d,d,4,-K:K) and
+        ! batches(d,d,4,batches,-K:K). Shift s weights the observation with exp(-i s theta*_GORILLA).
+        open(newunit=unit,file='ion_sidebands.bin',status='new',access='stream',form='unformatted')
+        write(unit) int([d,batches,sideband_max,mmode,orbit_mmode],4),sideband_mean,sideband_batches
+        close(unit)
+    end if
     open(newunit=diagnostics,file='ion_orbit_diagnostics.dat',status='new')
     write(diagnostics,'(a,es24.16)') 'mesh_initialization_seconds ',mesh_seconds
     write(diagnostics,'(a,es24.16)') 'response_seconds ',omp_get_wtime()-start_time
@@ -422,6 +505,18 @@ contains
     write(diagnostics,'(a,es24.16)') 'max_relative_magnetic_moment_error ',max_mu_error
     write(diagnostics,'(a,es24.16)') 'max_collisionless_energy_error ',max_energy_error
     write(diagnostics,'(a,es24.16)') 'max_collisionless_reversal_error ',max_reversal_error
+    write(diagnostics,'(a,es24.16)') 'conservation_probes_lost ',real(probes_lost,dp)
+    if(.not.cylinder_only) then
+        write(diagnostics,'(a,es24.16)') 'exb_phase_rate_over_kim_omega_min ',exb_ratio_range(1)
+        write(diagnostics,'(a,es24.16)') 'exb_phase_rate_over_kim_omega_max ',exb_ratio_range(2)
+    end if
+    if(efit) then
+        write(diagnostics,'(a,es24.16)') 'start_grad_r_eff_min ',metric_range(1)
+        write(diagnostics,'(a,es24.16)') 'start_grad_r_eff_max ',metric_range(2)
+        write(diagnostics,'(a,es24.16)') 'start_grad_r_eff_max_rel_diff_to_mesh ',metric_mesh_difference
+        if(local_kperp) write(diagnostics,'(a,i12)') 'local_kperp ',1
+        if(sideband_max>0) write(diagnostics,'(a,i12)') 'sideband_max ',sideband_max
+    end if
     write(diagnostics,'(a,es24.16)') 'max_radial_excursion_cm ',max_excursion
     write(diagnostics,'(a,es24.16)') 'max_phase_frequency_difference_over_nu ',max_phase_difference
     ! Written only for the drift-free diagnostic, so default outputs are unchanged.
@@ -540,9 +635,85 @@ contains
             end do
         end do
     end subroutine write_mu_channels
-    subroutine trace_marker(radial_index,marker_index,result,prefix_result)
+    subroutine wave_phases(radius,offset,phase)
+        ! exp(i*(wave*radius+offset)) for wave(p)=2*pi*(p-M-1)/L, from powers of one exponential
+        ! outward from p=M+1 (wave=0). Equals the direct exponentials up to roundoff (about M ulp).
+        real(dp),intent(in) :: radius,offset
+        complex(dp),intent(out) :: phase(d)
+        complex(dp) :: step
+        integer :: p
+        step=exp(ii*(2*pi/L)*radius)
+        phase(M+1)=exp(ii*offset)
+        do p=1,M
+            phase(M+1+p)=phase(M+p)*step
+            phase(M+1-p)=phase(M+2-p)*conjg(step)
+        end do
+    end subroutine wave_phases
+    subroutine trace_sample(radial_index,acc,acc_prefix,acc0,acc_prefix0,sacc)
+        ! All markers of one radial sample, projected and summed per batch. r0 and bg0 are
+        ! thread-private; the sample's random stream is reseeded here (sample_streams).
+        integer,intent(in) :: radial_index
+        complex(dp),intent(out) :: acc(:,:,:,:),acc_prefix(:,:,:,:),acc0(:,:,:,:),acc_prefix0(:,:,:,:)
+        complex(dp),intent(out) :: sacc(:,:,:,:,-sideband_max:)
+        complex(dp),allocatable :: proj(:),res(:,:,:),pres(:,:,:),res0(:,:,:),pres0(:,:,:)
+        integer,allocatable :: sample_seed(:)
+        integer :: marker,batch,channel,column,shift
+        real(dp) :: theta_start,theta_weight
+        complex(dp) :: factor
+        allocate(proj(d),res(d,d,9),pres(d,d,9),res0(d,d,9),pres0(d,d,9))
+        r0=bg(1,1)+(radial_index-.5_dp)*L/radial_samples+radial_sample_shift_cm
+        if(sample_streams) then
+            allocate(sample_seed(size(seed_array)))
+            sample_seed=seed+1000003*imu+7919*radial_index
+            call random_seed(put=sample_seed)
+        end if
+        call sample_background(r0,bg0)
+        if(efit.and..not.cylinder_only) call build_theta_cdf(s_of_r(r0))
+        proj=exp(-ii*wave*r0)/real(radial_samples*markers/batches,dp)
+        acc=0;acc_prefix=0;acc0=0;acc_prefix0=0;sacc=0
+        do marker=1,markers
+            if(paired_diffusion) then
+                call trace_marker_paired(radial_index,marker,res,pres,res0,pres0)
+            else
+                call trace_marker(radial_index,marker,res,pres,theta_start,theta_weight)
+            end if
+            batch=mod(marker-1,batches)+1
+            if(paired_diffusion) then
+                do channel=1,9
+                    do column=1,d
+                        acc0(:,column,channel,batch)=acc0(:,column,channel,batch)+proj*res0(:,column,channel)
+                        acc_prefix0(:,column,channel,batch)=acc_prefix0(:,column,channel,batch) &
+                            +proj*pres0(:,column,channel)
+                    end do
+                end do
+            end if
+            do channel=1,9
+                do column=1,d
+                    acc(:,column,channel,batch)=acc(:,column,channel,batch)+proj*res(:,column,channel)
+                    if(prefix_lag_nu>0) acc_prefix(:,column,channel,batch)= &
+                        acc_prefix(:,column,channel,batch)+proj*pres(:,column,channel)
+                end do
+            end do
+            if(sideband_max>0) then
+                ! Correction (actual minus theta-independent reference): unbiased for every shift.
+                do shift=-sideband_max,sideband_max
+                    factor=theta_weight*exp(-ii*shift*theta_start)
+                    do channel=1,4
+                        do column=1,d
+                            sacc(:,column,channel,batch,shift)=sacc(:,column,channel,batch,shift) &
+                                +factor*proj*res(:,column,channel)
+                        end do
+                    end do
+                end do
+            end if
+        end do
+    end subroutine trace_sample
+    subroutine trace_marker(radial_index,marker_index,result,prefix_result,theta_start,theta_weight)
         integer,intent(in) :: radial_index,marker_index
         complex(dp),intent(out) :: result(d,d,9),prefix_result(d,d,9)
+        ! Start theta* (GORILLA) and its uniform-theta* weight 1/(2 pi p(theta0)); zero if skipped.
+        real(dp),intent(out) :: theta_start,theta_weight
+        real(dp) :: metric0
         real(dp) :: x(3),vpar,vperp,v0,vc,vc_old,t,dt,rand2(2),theta0,alpha0,alpha,phase_c
         real(dp) :: current_bg(14),rnow,geometric,field,field0,mu,phase_rate,end_time,zeta
         real(dp) :: prefix_time,target_time
@@ -561,23 +732,64 @@ contains
         complex(dp) :: phi_out
         integer :: loss_side,next_mark
         real(dp) :: loss_time,r_range(2),mark_dr(4)
+        character(256) :: line
+        ! Reference path: background bg0 and field bg0(13) are constant, so its geometry is too.
+        real(dp) :: ref_gyro(d),ref_measure,ref_w
+        complex(dp) :: ref_base(d)
+        real(dp) :: s_target,R_inj,Z_inj
         lost=.false.;loss_side=0;loss_time=-1;next_mark=1;mark_dr=0;r_range=r0;theta0=0
+        theta_start=0;theta_weight=0;metric0=1
+        theta_cache_valid=.false.
         use_outer=outer_active;outside=.false.;phi_out=0
         if(outer_active.and.abs(r0-rm)>outer_switch_cm) then
             result=0;prefix_result=0
-            if(prefix_lag_nu>0) prefix_checkpoint_count=prefix_checkpoint_count+1
+            if(prefix_lag_nu>0) then
+                !$OMP ATOMIC UPDATE
+                prefix_checkpoint_count=prefix_checkpoint_count+1
+            end if
             return
         end if
-        if(use_outer) outer_histories=outer_histories+1
+        if(use_outer) then
+            !$OMP ATOMIC UPDATE
+            outer_histories=outer_histories+1
+        end if
         debugging=all([imu,radial_index,marker_index]==debug_marker)
-        if(debugging.and.debug_unit==0) open(newunit=debug_unit,file='ion_debug_marker.dat',status='new')
+        if(debugging) then
+            !$OMP CRITICAL(ion_debug)
+            if(debug_unit==0) open(newunit=debug_unit,file='ion_debug_marker.dat',status='new')
+            !$OMP END CRITICAL(ion_debug)
+        end if
         reentry_offset=0;wrapped=.false.;wraps=0
         call random_number(rand2)
         v0=bg0(7)*sqrt(-2*log(max(rand2(1),tiny(1.0_dp))))*cos(2*pi*rand2(2))
         vpar=v0;vc=v0;t=0;phase_c=0;mu=lambda*mu_ref
         ref_dr=0;ref_dphase=0
         rnow=r0;current_bg=bg0;field0=bg0(13)
-        if(.not.cylinder_only) then
+        if(.not.cylinder_only.and.efit) then
+            ! EFIT: theta* from the sample's poloidal distribution, then the flux surface of r0
+            ! (s corrected for the mesh's piecewise-linear psi).
+            call random_number(rand2);theta0=sample_theta(rand2(1));s_target=s_of_r(r0)
+            vperp=sqrt(2*mu*bg0(13))
+            do iteration=1,30
+                call efit_position(s_target,theta0,R_inj,Z_inj)
+                x=[R_inj,2*pi*rand2(2)/n_field_periods_manual,Z_inj]
+                initialized=.false.;cell=0;face=0
+                call orbit_timestep_gorilla(x,vpar,vperp,0.0_dp,initialized,cell,face)
+                if(cell==-1) error stop 'ion injection outside mesh'
+                ! Start of the next cell search of this thread (walk instead of a slice scan).
+                find_tetra_hint=cell
+                rnow=flux_radius(x,cell)
+                if(abs(rnow-r0)<1e-9_dp) exit
+                s_target=s_target+s_of_r(r0)-s_of_r(rnow)
+            end do
+            if(abs(rnow-r0)>1e-8_dp) then
+                !$OMP CRITICAL(ion_failure)
+                write(*,'(a,8es16.8)') 'EFIT injection: r0 rnow s_target theta0 R Z psi_mesh =',r0,rnow,s_target, &
+                    theta0,x(1),x(3),abs(tetra_physics(pind(cell))%Aphi1+sum(tetra_physics(pind(cell))%gAphi &
+                    *(x-tetra_x1(:,cell))))
+                !$OMP END CRITICAL(ion_failure)
+            end if
+        else if(.not.cylinder_only) then
             call random_number(rand2);theta0=2*pi*rand2(1);geometric=r0
             vperp=sqrt(2*mu*bg0(13))
             do iteration=1,5
@@ -590,36 +802,58 @@ contains
                 if(abs(rnow-r0)<1e-9_dp) exit
                 geometric=geometric+r0-rnow
             end do
+        end if
+        if(.not.cylinder_only) then
             if(abs(rnow-r0)>1e-8_dp) error stop 'ion injection flux label did not converge'
             field0=bmod_func(x-tetra_x1(:,cell),cell)
             vperp=sqrt(2*mu*field0)
             initialized=.false.
             call orbit_timestep_gorilla(x,vpar,vperp,0.0_dp,initialized,cell,face)
-            alpha0=mmode*theta_sfl(x)+nmode*n_field_periods_manual*x(2)
+            theta_start=theta_sfl(x,cell)
+            alpha0=orbit_mmode*theta_start+orbit_nmode*n_field_periods_manual*x(2)
+            if(efit) then
+                metric0=radial_metric()
+                call check_metric(x,cell,metric0)
+                if(sideband_max>0) theta_weight=uniform_theta_weight(theta0)
+            end if
             if(anomalous_diffusion_coefficient>0) call set_reference_frame(theta0,x(1))
             if(radial_index==probe_sample.and.marker_index==1) then
                 probe_x=x;probe_vpar=vpar;probe_vperp=vperp
                 probe_cell=cell;probe_face=face;probe_initialized=.true.
                 energy0=energy_tot_func([x-tetra_x1(:,cell),vpar],-mu,cell)
                 probe_dt=.01_dp/bg0(6)
+                call exb_phase_check()
                 call orbit_timestep_gorilla(probe_x,probe_vpar,probe_vperp,probe_dt, &
                     probe_initialized,probe_cell,probe_face)
-                if(probe_cell==-1) error stop 'ion conservation probe lost'
-                energy1=energy_tot_func([probe_x-tetra_x1(:,probe_cell),probe_vpar],-mu,probe_cell)
-                max_energy_error=max(max_energy_error,abs(energy1-energy0)/max(abs(energy0),tiny(1.0_dp)))
-                phase0=mmode*theta_sfl(probe_x)+nmode*n_field_periods_manual*probe_x(2)-alpha0
-                max_phase_difference=max(max_phase_difference, &
-                    abs(atan2(sin(phase0),cos(phase0))/probe_dt-bg0(4)-bg0(3)*v0)/bg0(6))
-                call orbit_timestep_gorilla(probe_x,probe_vpar,probe_vperp,-probe_dt, &
-                    probe_initialized,probe_cell,probe_face)
-                if(probe_cell==-1) error stop 'ion reversal probe lost'
-                delta=probe_x-x
-                delta(2)=R0_analytic_circ/n_field_periods_manual &
-                    *atan2(sin(n_field_periods_manual*delta(2)),cos(n_field_periods_manual*delta(2)))
-                max_reversal_error=max(max_reversal_error,sqrt(sum(delta**2))/r0, &
-                    abs(probe_vpar-vpar)/bg0(7),abs(probe_vperp-vperp)/bg0(7))
+                if(probe_cell==-1) then
+                    !$OMP ATOMIC UPDATE
+                    probes_lost=probes_lost+1
+                else
+                    energy1=energy_tot_func([probe_x-tetra_x1(:,probe_cell),probe_vpar],-mu,probe_cell)
+                    !$OMP ATOMIC UPDATE
+                    max_energy_error=max(max_energy_error,abs(energy1-energy0)/max(abs(energy0),tiny(1.0_dp)))
+                    phase0=orbit_mmode*theta_sfl(probe_x,probe_cell)+orbit_nmode*n_field_periods_manual*probe_x(2)-alpha0
+                    !$OMP ATOMIC UPDATE
+                    max_phase_difference=max(max_phase_difference, &
+                        abs(atan2(sin(phase0),cos(phase0))/probe_dt-bg0(4)-bg0(3)*v0)/bg0(6))
+                    call orbit_timestep_gorilla(probe_x,probe_vpar,probe_vperp,-probe_dt, &
+                        probe_initialized,probe_cell,probe_face)
+                    if(probe_cell==-1) then
+                        !$OMP ATOMIC UPDATE
+                        probes_lost=probes_lost+1
+                    else
+                        delta=probe_x-x
+                        delta(2)=merge(x(1),R0_analytic_circ,efit)/n_field_periods_manual &
+                            *atan2(sin(n_field_periods_manual*delta(2)),cos(n_field_periods_manual*delta(2)))
+                        !$OMP ATOMIC UPDATE
+                        max_reversal_error=max(max_reversal_error,sqrt(sum(delta**2))/r0, &
+                            abs(probe_vpar-vpar)/bg0(7),abs(probe_vperp-vperp)/bg0(7))
+                    end if
+                end if
             end if
         end if
+        call ion_mu_geometry(bg0,wave,lambda,mu_ref,bg0(13),ref_gyro,ref_measure,ref_w)
+        call wave_phases(r0,0.0_dp,ref_base)
         real_integral=0;ref_integral=0
         call sources();old_actual=actual_source;old_ref=ref_source
         end_time=lag_nu/bg0(6)
@@ -649,8 +883,12 @@ contains
             end if
             call sources()
             if(use_outer) then
+                !$OMP ATOMIC UPDATE
                 outer_history_time=outer_history_time+dt
-                if(outside) outer_outside_time=outer_outside_time+dt
+                if(outside) then
+                    !$OMP ATOMIC UPDATE
+                    outer_outside_time=outer_outside_time+dt
+                end if
             end if
             real_integral=real_integral+dt/2*(old_actual+actual_source)
             ref_integral=ref_integral+dt/2*(old_ref+ref_source)
@@ -663,23 +901,59 @@ contains
                 end do
             end if
             if(.not.prefix_saved.and.t==prefix_time) then
-                call ion_mu_deposit(bg0,wave,lambda,mu_ref,field0,v0,clight,real_integral,real_deposit)
+                call real_deposit_at_start()
                 call ion_mu_deposit(bg0,wave,lambda,mu_ref,bg0(13),v0,clight,ref_integral,ref_deposit)
                 prefix_result=real_deposit-ref_deposit
                 prefix_saved=.true.
+                !$OMP ATOMIC UPDATE
                 prefix_checkpoint_count=prefix_checkpoint_count+1
             end if
         end do
-        call ion_mu_deposit(bg0,wave,lambda,mu_ref,field0,v0,clight,real_integral,real_deposit)
+        call real_deposit_at_start()
         call ion_mu_deposit(bg0,wave,lambda,mu_ref,bg0(13),v0,clight,ref_integral,ref_deposit)
         result=real_deposit-ref_deposit
-        if(wrapped) reentry_histories=reentry_histories+1
-        if(edge_loss) write(edge_unit,'(3i8,10es16.8,es16.8,i3)') imu,radial_index,marker_index,r0,lambda, &
-            v0/bg0(7),theta0,mark_dr,r_range,merge(loss_time*bg0(6),-1.0_dp,lost),loss_side
+        if(wrapped) then
+            !$OMP ATOMIC UPDATE
+            reentry_histories=reentry_histories+1
+        end if
+        ! Per-history lines are buffered per sample and written in sample order (trace_sample).
+        if(edge_loss) then
+            write(line,'(3i8,10es16.8,es16.8,i3)') imu,radial_index,marker_index,r0,lambda, &
+                v0/bg0(7),theta0,mark_dr,r_range,merge(loss_time*bg0(6),-1.0_dp,lost),loss_side
+            edge_lines=edge_lines//trim(line)//new_line('a')
+        end if
         ! Per-history wrap diagnostic: net unwrapped radial displacement over the lag.
-        if(radial_reentry) write(reentry_unit,'(3i8,4es24.16,i8)') imu,radial_index,marker_index,r0, &
-            rnow+reentry_offset-r0,lambda,v0/bg0(7),wraps
+        if(radial_reentry) then
+            write(line,'(3i8,4es24.16,i8)') imu,radial_index,marker_index,r0, &
+                rnow+reentry_offset-r0,lambda,v0/bg0(7),wraps
+            reentry_lines=reentry_lines//trim(line)//new_line('a')
+        end if
     contains
+        subroutine real_deposit_at_start()
+            ! Observation gyroaverage at the actual start point (local field, optionally local k_r).
+            if(local_kperp) then
+                call ion_mu_deposit(bg0,wave,lambda,mu_ref,field0,v0,clight,real_integral,real_deposit,metric0)
+            else
+                call ion_mu_deposit(bg0,wave,lambda,mu_ref,field0,v0,clight,real_integral,real_deposit)
+            end if
+        end subroutine
+        subroutine exb_phase_check()
+            ! A resting ion (v=0, mu=0) moves with E x B only; its phase rate must equal KIM's
+            ! omega_E = bg0(4) in sign and, up to toroidal geometry, in size.
+            real(dp) :: xe(3),ve,vpe,ratio,dphase
+            integer :: ce,fe
+            logical :: inite
+            xe=x;ve=0;vpe=0;ce=0;fe=0;inite=.false.
+            call orbit_timestep_gorilla(xe,ve,vpe,0.0_dp,inite,ce,fe)
+            call orbit_timestep_gorilla(xe,ve,vpe,probe_dt,inite,ce,fe)
+            if(ce==-1) return
+            dphase=orbit_mmode*theta_sfl(xe,ce)+orbit_nmode*n_field_periods_manual*xe(2)-alpha0
+            ratio=atan2(sin(dphase),cos(dphase))/probe_dt/bg0(4)
+            !$OMP CRITICAL(ion_exb)
+            exb_ratio_range=[min(exb_ratio_range(1),ratio),max(exb_ratio_range(2),ratio)]
+            !$OMP END CRITICAL(ion_exb)
+            if(ratio<0) error stop 'perturbation phase runs against KIM omega_E (EFIT: orbit_phase_sign; circle: theta_mirror)'
+        end subroutine
         subroutine diffuse(lag_step)
             ! Diffusion acts over positive lag; backward characteristics reverse
             ! only Hamiltonian advection. The real path uses the shared mesh
@@ -736,11 +1010,14 @@ contains
                 ! pusher failure still aborts below with the saved state.
                 loss_side=radial_exit_side(x,last_cell,remaining,step)
                 if(loss_side/=0) then
-                    lost=.true.;loss_time=t;edge_lost(loss_side)=edge_lost(loss_side)+1
+                    lost=.true.;loss_time=t
+                    !$OMP ATOMIC UPDATE
+                    edge_lost(loss_side)=edge_lost(loss_side)+1
                     return
                 end if
             end if
             if(cell==-1) then
+                !$OMP CRITICAL(ion_failure)
                 open(newunit=failure_unit,file='ion_orbit_failure.dat',status='new')
                 write(failure_unit,'(a)') 'GK_ION_ORBIT_FAILURE_V1'
                 write(failure_unit,*) imu,radial_index,marker_index,saved_cell,saved_face
@@ -749,6 +1026,7 @@ contains
                 write(failure_unit,'(5es26.17e3)') x,vpar,vperp
                 write(failure_unit,'(14es26.17e3)') current_bg
                 close(failure_unit)
+                !$OMP END CRITICAL(ion_failure)
                 error stop 'ion orbit lost; state captured; no respawn boundary selected'
             end if
             rnow=flux_radius(x,cell)
@@ -759,8 +1037,10 @@ contains
                 call sample_background(rnow,current_bg)
             end if
             field=bmod_func(x-tetra_x1(:,cell),cell)
+            !$OMP ATOMIC UPDATE
             max_mu_error=max(max_mu_error,abs(vperp*vperp/(2*field*mu)-1))
             ! Unwrapped radial excursion; the offset is zero without re-entry.
+            !$OMP ATOMIC UPDATE
             max_excursion=max(max_excursion,abs(rnow+reentry_offset-r0))
             if(edge_loss) r_range=[min(r_range(1),rnow),max(r_range(2),rnow)]
         end subroutine
@@ -788,8 +1068,13 @@ contains
         end subroutine
         subroutine sources()
             complex(dp) :: phase(d)
-            phase=exp(ii*(wave*(r0+ref_dr)+phase_c+ref_dphase))
-            call ion_mu_source(bg0,wave,lambda,mu_ref,bg0(13),vc,phase,clight,ref_source)
+            if(anomalous_diffusion_coefficient>0) then
+                phase=exp(ii*(wave*(r0+ref_dr)+phase_c+ref_dphase))
+            else
+                ! Without diffusion the reference radius stays r0: one exponential per step.
+                phase=ref_base*exp(ii*phase_c)
+            end if
+            call ion_mu_source_geometry(bg0,ref_gyro,ref_w,vc,phase,clight,ref_source)
             if(cylinder_only) then
                 actual_source=ref_source
                 ! Check mode deposits the diffused virtual path without subtraction.
@@ -800,10 +1085,15 @@ contains
                 actual_source=0
                 return
             end if
-            alpha=mmode*theta_sfl(x)+nmode*n_field_periods_manual*x(2)
+            alpha=orbit_mmode*theta_sfl(x,cell)+orbit_nmode*n_field_periods_manual*x(2)
             field=bmod_func(x-tetra_x1(:,cell),cell)
-            phase=exp(ii*(wave*rnow+alpha-alpha0))
-            call ion_mu_source(current_bg,wave,lambda,mu_ref,field,vpar,phase,clight,actual_source)
+            call wave_phases(rnow,alpha-alpha0,phase)
+            if(local_kperp) then
+                ! radial_metric belongs to the theta* inversion of this position (alpha above).
+                call ion_mu_source(current_bg,wave,lambda,mu_ref,field,vpar,phase,clight,actual_source,radial_metric())
+            else
+                call ion_mu_source(current_bg,wave,lambda,mu_ref,field,vpar,phase,clight,actual_source)
+            end if
             if(outside) then
                 ! k=0 column: phase is exp(i(alpha-alpha0)), so the Phi drive of phi_out per unit Br
                 ! is phi_out times the k=0 Phi source; window Phi modes are absent here.
@@ -1045,7 +1335,11 @@ contains
             end if
         end do
         if(.not.reentry_exit_accepted(distance,bound,remaining,step)) return
-        g=sqrt((x(1)-R0_analytic_circ)**2+x(3)**2)
+        if(efit) then
+            g=flux_radius(x,last_cell)
+        else
+            g=sqrt((x(1)-R0_analytic_circ)**2+x(3)**2)
+        end if
         side=merge(1,2,g<(reentry_vertex(1)+reentry_vertex(2))/2)
     end function
     subroutine periodic_reentry(x,vpar,vperp,mu,initialized,cell,face,side,shift)
@@ -1087,10 +1381,14 @@ contains
         rnew=flux_radius(x,cell)
         alpha_new=mmode*theta_sfl(x)+nmode*n_field_periods_manual*x(2)
         dphase=wave*(rnew-reentry_flux(side))+alpha_new-alpha_old
+        !$OMP ATOMIC UPDATE
         reentry_max_flux_error=max(reentry_max_flux_error,abs(rnew-target))
+        !$OMP ATOMIC UPDATE
         reentry_max_angle_error=max(reentry_max_angle_error, &
             abs(atan2(sin(theta_sfl(x)-thetas),cos(theta_sfl(x)-thetas))))
+        !$OMP ATOMIC UPDATE
         reentry_max_phase_error=max(reentry_max_phase_error,maxval(abs(atan2(sin(dphase),cos(dphase)))))
+        !$OMP ATOMIC UPDATE
         radial_reentries=radial_reentries+1
     end subroutine
     subroutine relocate_after_kick(x,vpar,vperp,mu,initialized,cell,face)
@@ -1226,12 +1524,221 @@ contains
         f=(psi-flux_psi(lo))/(flux_psi(hi)-flux_psi(lo))
         radius=flux_r(lo)+f*(flux_r(hi)-flux_r(lo))
     end function
-    real(dp) function theta_sfl(position) result(theta)
+    real(dp) function theta_sfl(position,cell) result(theta)
         real(dp),intent(in) :: position(3)
+        integer,intent(in),optional :: cell
         real(dp) :: angle,eps,radius
+        if(efit) then
+            if(.not.present(cell)) error stop 'EFIT theta* needs the cell'
+            theta=theta_star(position,cell)
+            return
+        end if
         radius=sqrt((position(1)-R0_analytic_circ)**2+position(3)**2)
         angle=atan2(position(3),position(1)-R0_analytic_circ);eps=radius/R0_analytic_circ
         theta=2*atan2(sqrt(1-eps)*sin(angle/2),sqrt(1+eps)*cos(angle/2))
+    end function
+    subroutine read_flux_table()
+        ! ion_flux_table.dat (ion_orbit_inputs.py): psipol_max, psitor_max of the GORILLA flux
+        ! functions it was made from, then flux_points rows |psi_pol|, KIM r_eff [cm], s, q.
+        real(dp) :: pmax,tmax,q
+        integer :: u,rows
+        open(newunit=u,file='ion_flux_table.dat',status='old')
+        read(u,*);read(u,*) pmax,tmax,rows
+        if(rows/=flux_points) error stop 'ion_flux_table.dat has the wrong number of rows'
+        do j=1,flux_points
+            read(u,*) flux_psi(j),flux_r(j),flux_s(j),q
+        end do
+        close(u)
+        ! The table must come from this run's equilibrium processing (preload_for_SYNCH output).
+        if(abs(pmax/abs(psipol_max)-1)>1e-10_dp.or.abs(tmax/abs(psitor_max)-1)>1e-10_dp) &
+            error stop 'ion_flux_table.dat does not match this run''s flux_functions.dat'
+        if(any(flux_psi(2:)<=flux_psi(:flux_points-1)).or.any(flux_r(2:)<=flux_r(:flux_points-1))) &
+            error stop 'ion_flux_table.dat is not monotonic'
+    end subroutine read_flux_table
+    real(dp) function s_of_r(radius) result(s)
+        real(dp),intent(in) :: radius
+        s=interp_table(radius,flux_r,flux_s)
+    end function
+    real(dp) function r_of_s(s) result(radius)
+        real(dp),intent(in) :: s
+        radius=interp_table(s,flux_s,flux_r)
+    end function
+    real(dp) function interp_table(x,xs,ys) result(y)
+        real(dp),intent(in) :: x,xs(:),ys(:)
+        integer :: lo,hi,mid
+        if(x<xs(1).or.x>xs(size(xs))) error stop 'EFIT flux table lookup outside its range'
+        lo=1;hi=size(xs)
+        do while(hi-lo>1)
+            mid=(lo+hi)/2
+            if(xs(mid)>x) then
+                hi=mid
+            else
+                lo=mid
+            end if
+        end do
+        y=ys(lo)+(x-xs(lo))/(xs(hi)-xs(lo))*(ys(hi)-ys(lo))
+    end function
+    subroutine efit_position(s,theta,R,Z)
+        real(dp),intent(in) :: s,theta
+        real(dp),intent(out) :: R,Z
+        real(dp) :: sv,psi,q,dq,sqrtg,b,db,dRs,dRt,dZs,dZt
+        sv=s
+        call magdata_in_symfluxcoord_ext(1,sv,psi,theta,q,dq,sqrtg,b,db,R,dRs,dRt,Z,dZs,dZt)
+    end subroutine
+    real(dp) function theta_star(position,cell) result(theta)
+        ! Straight-field-line angle of a mesh position: damped Newton on (R,Z)(s,theta*) of the
+        ! symmetry-flux-coordinate tables. Starts, in order: the marker's previous (s,theta*), the
+        ! cell vertex nearest in (R,Z), the mean of the cell's vertices.
+        real(dp),intent(in) :: position(3)
+        integer,intent(in) :: cell
+        real(dp) :: sv,best,d2,t1,tk
+        integer :: k,start,nearest,knot
+        logical :: ok
+        do start=1,3
+            select case(start)
+            case(1)
+                if(.not.theta_cache_valid) cycle
+                sv=theta_cache(1);theta=theta_cache(2)
+            case(2)
+                best=huge(1.0_dp);nearest=1
+                do k=1,4
+                    knot=tetra_grid(cell)%ind_knot(k)
+                    d2=(verts_rphiz(1,knot)-position(1))**2+(verts_rphiz(3,knot)-position(3))**2
+                    if(d2<best) then
+                        best=d2;nearest=k
+                    end if
+                end do
+                sv=verts_sthetaphi(1,tetra_grid(cell)%ind_knot(nearest))
+                theta=verts_sthetaphi(2,tetra_grid(cell)%ind_knot(nearest))
+            case(3)
+                sv=0;theta=0
+                t1=verts_sthetaphi(2,tetra_grid(cell)%ind_knot(1))
+                do k=1,4
+                    tk=verts_sthetaphi(2,tetra_grid(cell)%ind_knot(k))
+                    sv=sv+verts_sthetaphi(1,tetra_grid(cell)%ind_knot(k))/4
+                    theta=theta+(tk-2*pi*anint((tk-t1)/(2*pi)))/4
+                end do
+            end select
+            call newton_theta(position,sv,theta,ok)
+            if(ok) then
+                theta=modulo(theta,2*pi)
+                theta_cache=[sv,theta];theta_cache_valid=.true.
+                return
+            end if
+        end do
+        !$OMP CRITICAL(ion_failure)
+        write(*,'(a,i10,3es24.16)') 'EFIT theta* failure: cell, R, phi, Z =',cell,position
+        !$OMP END CRITICAL(ion_failure)
+        error stop 'EFIT theta* inversion did not converge'
+    end function
+    subroutine newton_theta(position,s,theta,ok)
+        ! Solve (R,Z)(s,theta*) = (R,Z) of position; steps limited to 0.02 in s and 0.3 rad in theta*.
+        real(dp),intent(in) :: position(3)
+        real(dp),intent(inout) :: s,theta
+        logical,intent(out) :: ok
+        real(dp) :: psi,q,dq,sqrtg,b,db,R,Z,dRs,dRt,dZs,dZt,det,ds,dth,f
+        integer :: it
+        ok=.false.
+        do it=1,60
+            call magdata_in_symfluxcoord_ext(1,s,psi,theta,q,dq,sqrtg,b,db,R,dRs,dRt,Z,dZs,dZt)
+            det=dRs*dZt-dRt*dZs
+            if(det==0.or..not.ieee_is_finite(det)) return
+            ds=(dZt*(R-position(1))-dRt*(Z-position(3)))/det
+            dth=(dRs*(Z-position(3))-dZs*(R-position(1)))/det
+            f=min(1.0_dp,0.02_dp/max(abs(ds),tiny(1.0_dp)),0.3_dp/max(abs(dth),tiny(1.0_dp)))
+            s=s-f*ds;theta=theta-f*dth
+            if(f==1.and.abs(dth)<1e-12_dp.and.abs(ds)<1e-13_dp) then
+                ok=s>0.and.s<1.05_dp
+                ! |grad s| in the poloidal plane from the inverse of d(R,Z)/d(s,theta*).
+                last_grad_s=sqrt(dRt**2+dZt**2)/abs(det)
+                return
+            end if
+        end do
+    end subroutine
+    subroutine build_theta_cdf(s)
+        ! Cumulative poloidal distribution on the surface s at theta_table_points+1 theta* nodes:
+        ! weight dvartheta/dtheta* (uniform geometric angle about the magnetic axis) or sqrt(g).
+        real(dp),intent(in) :: s
+        real(dp) :: sv,psi,theta,q,dq,sqrtg,b,db,R,Z,dRs,dRt,dZs,dZt,w(0:theta_table_points)
+        integer :: k
+        if(allocated(theta_cdf)) deallocate(theta_cdf)
+        allocate(theta_cdf(0:theta_table_points))
+        do k=0,theta_table_points
+            sv=s;theta=2*pi*k/theta_table_points
+            call magdata_in_symfluxcoord_ext(1,sv,psi,theta,q,dq,sqrtg,b,db,R,dRs,dRt,Z,dZs,dZt)
+            if(poloidal_sampling==2) then
+                w(k)=abs(sqrtg)
+            else
+                w(k)=abs(((R-raxis)*dZt-(Z-zaxis)*dRt)/((R-raxis)**2+(Z-zaxis)**2))
+            end if
+        end do
+        theta_cdf(0)=0
+        do k=1,theta_table_points
+            theta_cdf(k)=theta_cdf(k-1)+(w(k-1)+w(k))/2
+        end do
+        theta_cdf=theta_cdf/theta_cdf(theta_table_points)
+    end subroutine
+    real(dp) function sample_theta(u) result(theta)
+        real(dp),intent(in) :: u
+        integer :: lo,hi,mid
+        lo=0;hi=theta_table_points
+        do while(hi-lo>1)
+            mid=(lo+hi)/2
+            if(theta_cdf(mid)>u) then
+                hi=mid
+            else
+                lo=mid
+            end if
+        end do
+        theta=2*pi*(lo+(u-theta_cdf(lo))/(theta_cdf(hi)-theta_cdf(lo)))/theta_table_points
+    end function
+    real(dp) function radial_metric() result(g)
+        ! |grad r_eff| at this thread's last theta* inversion: |grad s| times dr_eff/ds of the
+        ! flux-table segment containing its s.
+        integer :: lo,hi,mid
+        if(theta_cache(1)<flux_s(1).or.theta_cache(1)>flux_s(flux_points)) &
+            error stop 'EFIT metric: s outside the flux table'
+        lo=1;hi=flux_points
+        do while(hi-lo>1)
+            mid=(lo+hi)/2
+            if(flux_s(mid)>theta_cache(1)) then
+                hi=mid
+            else
+                lo=mid
+            end if
+        end do
+        g=last_grad_s*(flux_r(hi)-flux_r(lo))/(flux_s(hi)-flux_s(lo))
+    end function
+    subroutine check_metric(position,cell,metric)
+        ! Independent check: the mesh's piecewise-linear psi gives |grad psi| dr_eff/dpsi.
+        real(dp),intent(in) :: position(3),metric
+        integer,intent(in) :: cell
+        real(dp) :: grad(3),psi,mesh
+        integer :: lo,hi,mid
+        grad=tetra_physics(pind(cell))%gAphi
+        psi=abs(tetra_physics(pind(cell))%Aphi1+sum(grad*(position-tetra_x1(:,cell))))
+        lo=1;hi=flux_points
+        do while(hi-lo>1)
+            mid=(lo+hi)/2
+            if(flux_psi(mid)>psi) then
+                hi=mid
+            else
+                lo=mid
+            end if
+        end do
+        mesh=sqrt(grad(1)**2+(grad(2)/position(1))**2+grad(3)**2)*(flux_r(hi)-flux_r(lo))/(flux_psi(hi)-flux_psi(lo))
+        !$OMP CRITICAL(ion_metric)
+        metric_range=[min(metric_range(1),metric),max(metric_range(2),metric)]
+        metric_mesh_difference=max(metric_mesh_difference,abs(mesh/metric-1))
+        !$OMP END CRITICAL(ion_metric)
+    end subroutine
+    real(dp) function uniform_theta_weight(theta) result(w)
+        ! 1/(2 pi p(theta)) for the sampling density p of build_theta_cdf: weights that turn the
+        ! marker average into a uniform average over theta*.
+        real(dp),intent(in) :: theta
+        integer :: lo
+        lo=min(int(modulo(theta,2*pi)/(2*pi)*theta_table_points),theta_table_points-1)
+        w=1/(theta_table_points*(theta_cdf(lo+1)-theta_cdf(lo)))
     end function
     subroutine write_response(path,result)
         character(*),intent(in) :: path
