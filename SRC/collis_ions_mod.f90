@@ -65,10 +65,11 @@ subroutine onseff(v,dp,dh,dpd)
 !  dh - dhh*p^2     (p - dmls)
 !  dpd - (1/p)(d/dp)p^2*dp   (p - dmls)
 
-! square root of pi
-  double precision, parameter :: sqp=1.7724538d0
+! square root of pi, to full precision: near v = 0.01 the closed form below cancels by
+! a factor of about 4000 and amplifies any error of sqp by that factor
+  double precision, parameter :: sqp=1.7724538509055160273d0
 ! cons=4./(3.*sqrt(pi))
-  double precision, parameter :: cons=.75225278d0
+  double precision, parameter :: cons=0.75225277806367504926d0
   double precision :: v,dp,dh,dpd,v2,v3,ex,er
 
   v2=v**2

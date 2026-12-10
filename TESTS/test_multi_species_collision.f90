@@ -1,7 +1,7 @@
 program test_multi_species_collision
 
     use, intrinsic :: iso_fortran_env, only: dp => real64
-    use collis_ions, only: collis_init
+    use collis_ions, only: collis_init, onseff
     use constants, only: amp, ame, ev2erg
     use utils_parallelised_particle_pushing_mod, only: update_background_reservoir
 
@@ -13,6 +13,7 @@ program test_multi_species_collision
     call test_two_species(all_passed)
     call test_five_species(all_passed)
     call test_background_reservoir(all_passed)
+    call test_onseff_small_argument(all_passed)
 
     if (.not. all_passed) then
         print *, 'FAIL: some tests failed'
@@ -21,6 +22,37 @@ program test_multi_species_collision
     print *, 'PASS: all multi-species collision tests passed'
 
 contains
+
+subroutine test_onseff_small_argument(all_passed)
+
+    ! Just above the series branch the closed form of dp cancels strongly. Compare with the
+    ! Taylor series dp = (2/sqrt(pi)) sum_n>=1 (-1)^(n+1) 2n v^(2n-2) / (n! (2n+1)).
+    logical, intent(inout) :: all_passed
+
+    real(dp), parameter :: sqrt_pi = 1.7724538509055160273_dp
+    real(dp), parameter :: speeds(4) = (/0.0101_dp, 0.0189_dp, 0.05_dp, 0.2_dp/)
+    real(dp) :: v, dp_code, dh_code, dpd_code, series, term
+    integer :: i, n
+
+    print *, '--- onseff against its Taylor series ---'
+    do i = 1, size(speeds)
+        v = speeds(i)
+        series = 0.0_dp
+        term = 1.0_dp
+        do n = 1, 30
+            term = term / real(n, dp)
+            series = series + (-1)**(n + 1) * 2 * n * term * v**(2 * n - 2) / real(2 * n + 1, dp)
+        end do
+        series = 2.0_dp / sqrt_pi * series
+        call onseff(v, dp_code, dh_code, dpd_code)
+        print *, '  v = ', v, ' dp relative error = ', dp_code / series - 1.0_dp
+        if (abs(dp_code / series - 1.0_dp) > 1.0e-10_dp) then
+            print *, 'FAIL: onseff dp off its Taylor series at v = ', v
+            all_passed = .false.
+        end if
+    end do
+
+end subroutine test_onseff_small_argument
 
 subroutine test_two_species(all_passed)
 
