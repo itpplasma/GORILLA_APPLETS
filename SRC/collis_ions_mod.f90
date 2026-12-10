@@ -12,6 +12,13 @@ real(dp), public :: nu_scale_factor = 1.0_dp
 ! by tau) and v_par is advanced with the exact OU transition (Gaussian
 ! increment) instead of the Euler-Maruyama step with a uniform increment.
 real(dp), public :: ou_nu_dtau = 0.0_dp
+! OU operator with ou_maxwell: the rate nu(p) is frozen below the speed
+! ou_p_floor * sqrt(T/m) (nu diverges as p**-3 for p -> 0; without the floor the
+! end-point noise rule gives rare, very large kicks to the slowest markers).
+real(dp), public :: ou_p_floor = 0.3_dp
+! OU operator with ou_maxwell: upper limit of nu*dtau per substep (the default
+! substep, nu*dtau ~ 0.02, leaves the parallel temperature 2 % low).
+real(dp), public :: ou_maxwell_nudt = 0.005_dp
 
 contains
 ! Shared exact OU transition. xi is one standard normal variate; the caller
@@ -228,7 +235,7 @@ end function collision_step
 !
 !ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 !
-subroutine stost(efcolf,velrat,enrat,z,dtau,iswmode,ierr,tau,randnum,nu_override)
+subroutine stost(efcolf,velrat,enrat,z,dtau,iswmode,ierr,tau,randnum,nu_override,ou_maxwell)
 !
 !  z(1:5)   - phase space coordinates: z(1:3) - spatial position,
 !                                      z(4)   - normalized velocity module
@@ -264,6 +271,14 @@ subroutine stost(efcolf,velrat,enrat,z,dtau,iswmode,ierr,tau,randnum,nu_override
   ! instead of nu_step = 4*dhh. Used to drive the OU operator with an external
   ! collision frequency table (e.g. KIM's nue.dat splined as nu_e(s)).
   real(dp), optional, intent(in) :: nu_override
+  ! Optional, iswmode=5 with the velocity-dependent rate 4*dhh(p) only (Euler-Maruyama
+  ! branch, no nu_override). The plain step evaluates drift and noise at the start
+  ! point (Ito), whose steady state is f_M/nu(p), not the Maxwellian f_M. With
+  ! ou_maxwell = .true. the noise amplitude is taken at the predicted end point
+  ! (Haenggi-Klimontovich rule). This adds the drift sigma^2 dnu/dv_par, i.e. the
+  ! operator d/dv_par[nu sigma^2 f_M d/dv_par(f/f_M)], which keeps f_M stationary.
+  ! The rate is frozen below the speed ou_p_floor*sqrt(T/m) (module variable).
+  logical, optional, intent(in) :: ou_maxwell
   real(dp) :: z4_save
 
   epsilon = 0.1
@@ -302,7 +317,8 @@ subroutine stost(efcolf,velrat,enrat,z,dtau,iswmode,ierr,tau,randnum,nu_override
   ! they depend on position (density, temperature) only.
   if (iswmode.eq.5) then
     block
-      real(dp) :: vpar_norm, vperp_norm, nu_step, sigma_eq2, xi_ou
+      real(dp) :: vpar_norm, vperp_norm, nu_step, sigma_eq2, xi_ou, nu_noise, p_pred, p_floor
+      logical  :: use_maxwell
       real(dp) :: u_bm(2), decay_ou
       integer  :: i_bg
       i_bg = n
@@ -313,19 +329,34 @@ subroutine stost(efcolf,velrat,enrat,z,dtau,iswmode,ierr,tau,randnum,nu_override
       else
         sigma_eq2 = 0.5_dp
       end if
+      use_maxwell = .false.
+      if (present(ou_maxwell)) use_maxwell = ou_maxwell .and. .not. present(nu_override)
       if (present(nu_override)) then
         ! Caller provides nu in code units (1/length); apply the same
         ! nu_scale_factor that dhh-derived rates get above.
         nu_step  = nu_override * nu_scale_factor
+      else if (use_maxwell) then
+        ! Opt-in speed-dependent rate 4*dhh(p), frozen below ou_p_floor*sqrt(T/m); the
+        ! noise below is taken at the predicted end point so that f_M stays stationary.
+        nu_step = 4.0_dp * dhh
+        p_floor = ou_p_floor * sqrt(sigma_eq2)
+        if (z(4) .lt. p_floor) then
+          call coleff(efcolf,velrat,enrat,p_floor,dpp_vec,dhh_vec,fpeff_vec)
+          nu_step = 4.0_dp * sum(dhh_vec) * nu_scale_factor
+        end if
       else
         call coleff(efcolf,velrat,enrat,sqrt(2.0_dp*sigma_eq2), &
                     dpp_vec,dhh_vec,fpeff_vec)
         nu_step  = 4.0_dp * sum(dhh_vec) * nu_scale_factor
       end if
       if (nu_step .le. 0.0_dp) return
-      ! Euler-Maruyama step length from the same speed-independent rate
-      ! (nu dtau = 2 epsilon^2, as epsilon^2/(2 dhh) for the Coulomb modes).
-      if (present(tau)) dtau = min(2.0_dp*epsilon**2/nu_step, tau, upper_limit)
+      if (use_maxwell) then
+        if (present(tau)) dtau = min(dtau, ou_maxwell_nudt / nu_step)
+      else
+        ! Euler-Maruyama step length from the same speed-independent rate
+        ! (nu dtau = 2 epsilon^2, as epsilon^2/(2 dhh) for the Coulomb modes).
+        if (present(tau)) dtau = min(2.0_dp*epsilon**2/nu_step, tau, upper_limit)
+      end if
       if (ou_nu_dtau .gt. 0.0_dp) then
         ! Exact OU transition over dtau = ou_nu_dtau/nu (Box-Muller normal).
         ! Not capped by upper_limit (30 code units = 23 ns for thermal AUG
@@ -342,8 +373,15 @@ subroutine stost(efcolf,velrat,enrat,z,dtau,iswmode,ierr,tau,randnum,nu_override
           call getran(0, ur)
         end if
         xi_ou     = dble(ur)
+        nu_noise  = nu_step
+        if (use_maxwell) then
+          p_pred = max(p_floor, sqrt((vpar_norm + sqrt(2.0_dp * nu_step * sigma_eq2 * dtau) * xi_ou)**2 &
+                                     + vperp_norm*vperp_norm))
+          call coleff(efcolf,velrat,enrat,p_pred,dpp_vec,dhh_vec,fpeff_vec)
+          nu_noise = 4.0_dp * sum(dhh_vec) * nu_scale_factor
+        end if
         vpar_norm = vpar_norm &
-                  + sqrt(2.0_dp * nu_step * sigma_eq2 * dtau) * xi_ou &
+                  + sqrt(2.0_dp * nu_noise * sigma_eq2 * dtau) * xi_ou &
                   - vpar_norm * nu_step * dtau
       end if
       z(4) = sqrt(vpar_norm*vpar_norm + vperp_norm*vperp_norm)

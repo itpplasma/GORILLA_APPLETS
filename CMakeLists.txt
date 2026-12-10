@@ -190,3 +190,20 @@ add_executable(gorilla_orbit_ion_response.x
 set_target_properties(gorilla_orbit_ion_response.x PROPERTIES
     Fortran_MODULE_DIRECTORY "${CMAKE_BINARY_DIR}/ion_orbit_modules")
 target_link_libraries(gorilla_orbit_ion_response.x GORILLA_APPLETS ${LAPACK_LIBRARIES})
+
+# Full-f test-particle ensemble across a static magnetic island (opt-in, gorilla-islands).
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/island_modules")
+add_executable(gorilla_island_flattening.x SRC/islands/island_flattening_main.f90)
+set_target_properties(gorilla_island_flattening.x PROPERTIES
+    Fortran_MODULE_DIRECTORY "${CMAKE_BINARY_DIR}/island_modules")
+target_include_directories(gorilla_island_flattening.x PUBLIC ${CMAKE_BINARY_DIR}/SRC_CORE ${CMAKE_BINARY_DIR}/SRC)
+target_link_libraries(gorilla_island_flattening.x GORILLA_APPLETS ${LAPACK_LIBRARIES})
+
+# Deterministic frozen-cylinder diffused electron response (gorilla-islands, ion-resonance step 1).
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/diffcyl_modules")
+add_executable(gorilla_diffused_cylinder_response.x
+    SRC/rmp_response_currents/cylindrical_electron_response_mod.f90
+    SRC/islands/diffused_cylinder_response_main.f90)
+set_target_properties(gorilla_diffused_cylinder_response.x PROPERTIES
+    Fortran_MODULE_DIRECTORY "${CMAKE_BINARY_DIR}/diffcyl_modules")
+target_link_libraries(gorilla_diffused_cylinder_response.x GORILLA ${LAPACK_LIBRARIES})
