@@ -73,8 +73,14 @@ find_package(netCDF REQUIRED)
 
 # No -ffpe-trap=invalid: LAPACK dgesv produces transient NaN in the
 # make_tetra_physics OMP loop for grid_kind=5 with coord_system=2 (macOS ARM64).
-add_compile_options(-g -fbacktrace -ffpe-trap=zero,overflow -fbounds-check -fopenmp -ffree-line-length-none)
-add_link_options(-g -fbacktrace -ffpe-trap=zero,overflow -fbounds-check -fopenmp)
+# Bounds checking costs runtime in the orbit loops; production runs may switch it off.
+option(GORILLA_BOUNDS_CHECK "Compile with -fbounds-check" ON)
+add_compile_options(-g -fbacktrace -ffpe-trap=zero,overflow -fopenmp -ffree-line-length-none)
+add_link_options(-g -fbacktrace -ffpe-trap=zero,overflow -fopenmp)
+if(GORILLA_BOUNDS_CHECK)
+  add_compile_options(-fbounds-check)
+  add_link_options(-fbounds-check)
+endif()
 
 enable_testing()
 
@@ -145,3 +151,42 @@ if(BUILD_TESTING)
     target_link_libraries(test_rmp_equilibrium_potential.x GORILLA_APPLETS)
     add_test(NAME rmp_equilibrium_potential COMMAND test_rmp_equilibrium_potential.x)
 endif()
+
+# Exact cylinder provider. It needs the characteristic backend, not a toroidal mesh.
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/cylindrical_modules")
+add_executable(gorilla_cylindrical_response.x
+    SRC/rmp_response_currents/cylindrical_electron_response_mod.f90
+    SRC/rmp_response_currents/cylindrical_response_main.f90)
+set_target_properties(gorilla_cylindrical_response.x PROPERTIES
+    Fortran_MODULE_DIRECTORY "${CMAKE_BINARY_DIR}/cylindrical_modules")
+target_link_libraries(gorilla_cylindrical_response.x GORILLA ${LAPACK_LIBRARIES})
+
+# Actual tetrahedral electron characteristics, with a cylindrical control variate.
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/orbit_modules")
+add_executable(gorilla_orbit_response.x
+    SRC/rmp_response_currents/cylindrical_electron_response_mod.f90
+    SRC/rmp_response_currents/orbit_response_main.f90)
+set_target_properties(gorilla_orbit_response.x PROPERTIES
+    Fortran_MODULE_DIRECTORY "${CMAKE_BINARY_DIR}/orbit_modules")
+target_link_libraries(gorilla_orbit_response.x GORILLA_APPLETS ${LAPACK_LIBRARIES})
+
+# Static gyrokinetic ions with full perpendicular-velocity Bessel quadrature.
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/ion_modules")
+add_executable(gorilla_cylindrical_ion_response.x
+    SRC/rmp_response_currents/cylindrical_electron_response_mod.f90
+    SRC/rmp_response_currents/cylindrical_ion_response_mod.f90
+    SRC/rmp_response_currents/cylindrical_ion_response_main.f90)
+set_target_properties(gorilla_cylindrical_ion_response.x PROPERTIES
+    Fortran_MODULE_DIRECTORY "${CMAKE_BINARY_DIR}/ion_modules")
+target_link_libraries(gorilla_cylindrical_ion_response.x GORILLA ${LAPACK_LIBRARIES})
+
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/ion_orbit_modules")
+add_executable(gorilla_orbit_ion_response.x
+    SRC/rmp_response_currents/cylindrical_electron_response_mod.f90
+    SRC/rmp_response_currents/cylindrical_ion_response_mod.f90
+    SRC/rmp_response_currents/cylindrical_ion_mu_response_mod.f90
+    SRC/rmp_response_currents/ion_reentry_rules_mod.f90
+    SRC/rmp_response_currents/orbit_ion_response_main.f90)
+set_target_properties(gorilla_orbit_ion_response.x PROPERTIES
+    Fortran_MODULE_DIRECTORY "${CMAKE_BINARY_DIR}/ion_orbit_modules")
+target_link_libraries(gorilla_orbit_ion_response.x GORILLA_APPLETS ${LAPACK_LIBRARIES})

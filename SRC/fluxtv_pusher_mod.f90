@@ -34,7 +34,7 @@
 !    
         use gorilla_settings_mod, only: boole_dt_dtau
         use constants, only: clight
-        use tetra_physics_mod, only: tetra_physics, cm_over_e,dt_dtau
+        use tetra_physics_mod, only: tetra_physics, cm_over_e,dt_dtau, pind, tetra_x1
 !
         implicit none
 !
@@ -46,19 +46,19 @@
 !
         x_init = x
 !        
-        x_ver1 = tetra_physics(ind_tetr)%x1
+        x_ver1 = tetra_x1(:,ind_tetr)
 !
         z_init(1:3) = x_init-x_ver1
         z_init(4) = vpar
         z_init(5) = fluxtv_tetra
 !
         !Tetrahedron constants
-        B0 = tetra_physics(ind_tetr)%bmod1
-        gradB = tetra_physics(ind_tetr)%gb
+        B0 = tetra_physics(pind(ind_tetr))%bmod1
+        gradB = tetra_physics(pind(ind_tetr))%gb
         
         !Calculation of orbit parameter dependent on boole_dt_dtau
         if(boole_dt_dtau) then
-            dt_dtau_const = tetra_physics(ind_tetr)%dt_dtau_const
+            dt_dtau_const = tetra_physics(pind(ind_tetr))%dt_dtau_const
         else
             x_exit = x_ver1 + z_final
             dt_dtau_const = dt_dtau(ind_tetr,x_init,x_exit)
@@ -66,29 +66,29 @@
         tau = t_pass/dt_dtau_const
 !    
         !Module of B at the entry point of the particle
-        bmod=tetra_physics(ind_tetr)%bmod1+sum(tetra_physics(ind_tetr)%gb*z_init(1:3))
+        bmod=tetra_physics(pind(ind_tetr))%bmod1+sum(tetra_physics(pind(ind_tetr))%gb*z_init(1:3))
 !
         !Phi at the entry point of the particle
-        phi_elec=tetra_physics(ind_tetr)%Phi1+sum(tetra_physics(ind_tetr)%gPhi*z_init(1:3))
+        phi_elec=tetra_physics(pind(ind_tetr))%Phi1+sum(tetra_physics(pind(ind_tetr))%gPhi*z_init(1:3))
 !
 !       !Auxiliary quantities
         vperp2 = -2.d0*perpinv*bmod
         vpar2 = vpar**2
 !
         !ODE coefficients
-        b(1:3)=( tetra_physics(ind_tetr)%curlh*(vperp2+vpar2+2.d0*perpinv*B0) &
-            + perpinv*tetra_physics(ind_tetr)%gBxh1 )*cm_over_e &
-            - clight*(2.d0*(tetra_physics(ind_tetr)%Phi1-phi_elec)*tetra_physics(ind_tetr)%curlh &
-            + tetra_physics(ind_tetr)%gPhixh1)
+        b(1:3)=( tetra_physics(pind(ind_tetr))%curlh*(vperp2+vpar2+2.d0*perpinv*B0) &
+            + perpinv*tetra_physics(pind(ind_tetr))%gBxh1 )*cm_over_e &
+            - clight*(2.d0*(tetra_physics(pind(ind_tetr))%Phi1-phi_elec)*tetra_physics(pind(ind_tetr))%curlh &
+            + tetra_physics(pind(ind_tetr))%gPhixh1)
 !
-        b(4)=perpinv*tetra_physics(ind_tetr)%gBxcurlA-clight/cm_over_e*tetra_physics(ind_tetr)%gPhixcurlA
+        b(4)=perpinv*tetra_physics(pind(ind_tetr))%gBxcurlA-clight/cm_over_e*tetra_physics(pind(ind_tetr))%gPhixcurlA
 !
-        Bvec=tetra_physics(ind_tetr)%curlA    !B-Vector
-        amat=perpinv*cm_over_e*tetra_physics(ind_tetr)%alpmat &
-            - clight* tetra_physics(ind_tetr)%betmat    ! a-Matrix (elements 1:3)
+        Bvec=tetra_physics(pind(ind_tetr))%curlA    !B-Vector
+        amat=perpinv*cm_over_e*tetra_physics(pind(ind_tetr))%alpmat &
+            - clight* tetra_physics(pind(ind_tetr))%betmat    ! a-Matrix (elements 1:3)
 !                
-        spamat=perpinv*cm_over_e*tetra_physics(ind_tetr)%spalpmat &
-            - clight* tetra_physics(ind_tetr)%spbetmat    !tr(a-Matrix)
+        spamat=perpinv*cm_over_e*tetra_physics(pind(ind_tetr))%spalpmat &
+            - clight* tetra_physics(pind(ind_tetr))%spbetmat    !tr(a-Matrix)
 !    
     end subroutine initialize_pusher_fluxtv
 !

@@ -13,7 +13,7 @@ module poincare_invariances_mod
     subroutine compute_first_poincare_invariance()
 !
         use constants, only: ev2erg, pi
-        use tetra_physics_mod, only: particle_mass,cm_over_e,get_dt_dtau_const_1,set_all_dt_dtau_const
+        use tetra_physics_mod, only: particle_mass,cm_over_e,get_dt_dtau_const_1,set_all_dt_dtau_const, pind, tetra_x1
         use orbit_timestep_gorilla_mod, only: initialize_gorilla
         use tetra_grid_settings_mod, only: n_field_periods
         use gorilla_settings_mod, only: boole_time_Hamiltonian,boole_gyrophase
@@ -420,7 +420,7 @@ print *, ''
         & h_s_vec, h_theta_vec, h_phi_vec, pitchpar_vec)
 !
         use constants, only: ev2erg, pi
-        use tetra_physics_mod, only: particle_mass,cm_over_e,mag_axis_R0
+        use tetra_physics_mod, only: particle_mass,cm_over_e,mag_axis_R0, pind, tetra_x1
         use parmot_mod, only: rmu,ro0
         use velo_mod, only: isw_field_type
         use supporting_functions_mod, only: theta_sym_flux2theta_vmec,theta_vmec2theta_sym_flux
@@ -533,7 +533,7 @@ print *, ''
         & hamiltonian_time_vec,ePhi_vec,gyrophase_vec,bmod_vec)
 !
         use constants, only: ev2erg, pi
-        use tetra_physics_mod, only: tetra_physics,particle_mass,hamiltonian_time,particle_charge,isinside
+        use tetra_physics_mod, only: tetra_physics,particle_mass,hamiltonian_time,particle_charge,isinside, pind, tetra_x1
         use orbit_timestep_gorilla_mod, only: check_coordinate_domain
         use supporting_functions_mod, only: bmod_func
         use find_tetra_mod, only: find_tetra
@@ -622,7 +622,7 @@ print *, ''
 ! Use perpinv to re-compute vpar and vperp
 !
         !Compute relative particle position
-        z_save = x-tetra_physics(ind_tetr)%x1
+        z_save = x-tetra_x1(:,ind_tetr)
 
 !vperp2 = vperp**2
 !!
@@ -638,7 +638,7 @@ print *, ''
                 call initialize_const_motion_poly(perpinv,perpinv2)
         end select
 !
-        z_save = x-tetra_physics(ind_tetr)%x1
+        z_save = x-tetra_x1(:,ind_tetr)
         vperp2 = -2.d0 * perpinv * bmod_func(z_save,ind_tetr)
 !
         if(vperp2.ge.vmod**2) then
@@ -683,14 +683,14 @@ endif
             vpar_vec(i) = vpar
 
             !Compute relative particle position
-            z_save = x-tetra_physics(ind_tetr_save)%x1
+            z_save = x-tetra_x1(:,ind_tetr_save)
 
             !Use ind_tetr_save for obtaining appropriate quantities for Poincaré invariance
-            A_theta_vec(i) = tetra_physics(ind_tetr_save)%Atheta1 + sum(tetra_physics(ind_tetr_save)%gAtheta*z_save)
-            A_phi_vec(i) = tetra_physics(ind_tetr_save)%Aphi1 + sum(tetra_physics(ind_tetr_save)%gAphi*z_save)
-            h_s_vec(i) = tetra_physics(ind_tetr_save)%h1_1 + sum(tetra_physics(ind_tetr_save)%gh1*z_save)
-            h_theta_vec(i) = tetra_physics(ind_tetr_save)%h2_1 + sum(tetra_physics(ind_tetr_save)%gh2*z_save)
-            h_phi_vec(i) = tetra_physics(ind_tetr_save)%h3_1 + sum(tetra_physics(ind_tetr_save)%gh3*z_save)
+            A_theta_vec(i) = tetra_physics(pind(ind_tetr_save))%Atheta1 + sum(tetra_physics(pind(ind_tetr_save))%gAtheta*z_save)
+            A_phi_vec(i) = tetra_physics(pind(ind_tetr_save))%Aphi1 + sum(tetra_physics(pind(ind_tetr_save))%gAphi*z_save)
+            h_s_vec(i) = tetra_physics(pind(ind_tetr_save))%h1_1 + sum(tetra_physics(pind(ind_tetr_save))%gh1*z_save)
+            h_theta_vec(i) = tetra_physics(pind(ind_tetr_save))%h2_1 + sum(tetra_physics(pind(ind_tetr_save))%gh2*z_save)
+            h_phi_vec(i) = tetra_physics(pind(ind_tetr_save))%h3_1 + sum(tetra_physics(pind(ind_tetr_save))%gh3*z_save)
 !
             !Compute velocity module from TOTAL energy (which IS conserved in the exact solution) 
             !dependent on particle species. Again, vmod (again viewed in the reference frame without E-field) 
@@ -779,7 +779,7 @@ endif
     subroutine compute_perpinv_gorilla(s_0, theta_0, phi_0, pitchpar_0,perpinv,perpinv2)
 !
         use constants, only: ev2erg
-        use tetra_physics_mod, only: tetra_physics,particle_mass,particle_charge
+        use tetra_physics_mod, only: tetra_physics,particle_mass,particle_charge, pind, tetra_x1
         use orbit_timestep_gorilla_mod, only: check_coordinate_domain
         use supporting_functions_mod, only: bmod_func
         use find_tetra_mod, only: find_tetra
@@ -842,7 +842,7 @@ endif
         vperp2 = vperp**2
 !
         !Compute relative particle position
-        z_save = x-tetra_physics(ind_tetr)%x1
+        z_save = x-tetra_x1(:,ind_tetr)
 !
         !Compute perpendicular invariant of particle
         perpinv=-0.5d0*vperp2/bmod_func(z_save,ind_tetr)
@@ -856,7 +856,7 @@ E_ePhi = particle_charge * phi_elec_func_new(x,ind_tetr)/ev2erg
 !
     function phi_elec_func_new(x,ind_tetr)
 !
-        use tetra_physics_mod, only: tetra_physics
+        use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
         use supporting_functions_mod, only: phi_elec_func
 !
         implicit none
@@ -866,7 +866,7 @@ E_ePhi = particle_charge * phi_elec_func_new(x,ind_tetr)/ev2erg
         double precision, dimension(3),intent(in) :: x
         double precision, dimension(3) :: z
 !
-        z = x-tetra_physics(ind_tetr)%x1
+        z = x-tetra_x1(:,ind_tetr)
         phi_elec_func_new = phi_elec_func(z,ind_tetr)
 !
     end function phi_elec_func_new
@@ -875,7 +875,7 @@ E_ePhi = particle_charge * phi_elec_func_new(x,ind_tetr)/ev2erg
 !
     function bmod_func_new(x,ind_tetr)
 !
-        use tetra_physics_mod, only: tetra_physics
+        use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
 
         implicit none
 !
@@ -884,8 +884,8 @@ E_ePhi = particle_charge * phi_elec_func_new(x,ind_tetr)/ev2erg
         double precision, dimension(3),intent(in) :: x
         double precision, dimension(3) :: z
 !
-        z = x-tetra_physics(ind_tetr)%x1
-        bmod_func_new = tetra_physics(ind_tetr)%bmod1+sum(tetra_physics(ind_tetr)%gb*z)
+        z = x-tetra_x1(:,ind_tetr)
+        bmod_func_new = tetra_physics(pind(ind_tetr))%bmod1+sum(tetra_physics(pind(ind_tetr))%gb*z)
 !
     end function bmod_func_new
 !
@@ -893,7 +893,7 @@ E_ePhi = particle_charge * phi_elec_func_new(x,ind_tetr)/ev2erg
 !
     function vmod_func_new(energy_eV,x,ind_tetr)
 !
-        use tetra_physics_mod, only: tetra_physics
+        use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
         use supporting_functions_mod, only: vmod_func
         use constants, only: ev2erg
 
@@ -908,7 +908,7 @@ E_ePhi = particle_charge * phi_elec_func_new(x,ind_tetr)/ev2erg
         double precision, dimension(3) :: z
         double precision               :: energy
 !
-        z = x-tetra_physics(ind_tetr)%x1
+        z = x-tetra_x1(:,ind_tetr)
         energy = energy_eV * ev2erg
         vmod_func_new = vmod_func(energy,z,ind_tetr)
 !
@@ -918,7 +918,7 @@ E_ePhi = particle_charge * phi_elec_func_new(x,ind_tetr)/ev2erg
 !
     subroutine sym_flux_to_cyl(x1,x2,x3,R,PHI,Z)
 !
-        use tetra_physics_mod, only: coord_system
+        use tetra_physics_mod, only: coord_system, pind, tetra_x1
         use tetra_grid_settings_mod, only: grid_kind
         use supporting_functions_mod, only: theta_sym_flux2theta_vmec
         use splint_vmec_data_mod, only: splint_vmec_data

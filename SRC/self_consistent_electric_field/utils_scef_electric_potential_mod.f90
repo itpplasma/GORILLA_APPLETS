@@ -36,7 +36,7 @@ subroutine perform_electric_potential_update(i)
     use gorilla_applets_types_mod, only: c, output, grid_t, in, ep, one_d
     use gorilla_settings_mod, only: boole_time_Hamiltonian, coord_system
     use tetra_grid_mod, only: ntetr, nvert
-    use tetra_physics_mod, only: make_tetra_physics, phi_elec
+    use tetra_physics_mod, only: make_tetra_physics, phi_elec, pind
     use field_mod, only: ipert
 
     integer, intent(in) :: i
@@ -209,7 +209,7 @@ subroutine calc_rho_on_vertices
     use tetra_grid_mod, only: nvert, verts_rphiz, verts_sthetaphi
     use tetra_grid_settings_mod, only: grid_size
     use gorilla_applets_types_mod, only: g, ep, in
-    use tetra_physics_mod, only: tetra_physics, coord_system, mag_axis_R0, mag_axis_Z0
+    use tetra_physics_mod, only: tetra_physics, coord_system, mag_axis_R0, mag_axis_Z0, pind
     use constants, only: pi
 
     integer :: ns
@@ -341,9 +341,9 @@ end subroutine calc_rho_on_vertices_3d
 subroutine print_data(i, source_step)
 
     use gorilla_applets_types_mod, only: c, output, grid_t, in, ep, exit_data, counter, s, one_d, filenames, g
-    use tetra_physics_mod, only: phi_elec
+    use tetra_physics_mod, only: phi_elec, pind
     use tetra_grid_settings_mod, only: grid_size
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind
 
     integer, intent(in) :: i, source_step
     integer :: ep_unit, ed_unit, pe_unit, id_unit, l_unit, ef_unit, s_unit, one_d_unit, j, species, k
@@ -358,7 +358,7 @@ subroutine print_data(i, source_step)
         filename_ef = filenames%electric_field
         open(newunit = ef_unit, file = filename_ef)
         do j = 1,grid_size(1)
-            write(ef_unit,*) tetra_physics((j-1)*6*grid_size(2)+1)%Er_mod
+            write(ef_unit,*) tetra_physics(pind((j-1)*6*grid_size(2)+1))%Er_mod
         enddo
         close(ef_unit)
     endif

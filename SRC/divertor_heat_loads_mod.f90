@@ -79,7 +79,7 @@ subroutine calc_divertor_heat_loads
 
     use utils_data_pre_and_post_processing_mod, only: setup_applet, print_applet_summary
     use constants, only: ev2erg,pi,echarge
-    use tetra_physics_mod, only: particle_mass,particle_charge
+    use tetra_physics_mod, only: particle_mass,particle_charge, tetra_x1
     use omp_lib, only: omp_get_thread_num, omp_get_num_threads, omp_set_num_threads
     use tetra_grid_mod, only: ntetr, verts_rphiz
     use gorilla_settings_mod, only: ispecies
@@ -210,7 +210,7 @@ end subroutine calc_divertor_heat_loads
 
 subroutine orbit_timestep_dhl(x,vpar,vperp,t_step,particle_status,ind_tetr,iface, n,local_tetr_moments, local_counter, t_remain_out)
 
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, tetra_x1
     use gorilla_settings_mod, only: optional_quantities_type
     use supporting_functions_mod, only: vperp_func, bmod_func
     use gorilla_applets_types_mod, only: counter_t, particle_status_t, in
@@ -243,7 +243,7 @@ subroutine orbit_timestep_dhl(x,vpar,vperp,t_step,particle_status,ind_tetr,iface
     endif
           
     if(t_step.eq.0.0_dp) return !Exit the subroutine after initialization, if time step equals zero
-    if(particle_status%initialized) z_save = x-tetra_physics(ind_tetr)%x1
+    if(particle_status%initialized) z_save = x-tetra_x1(:,ind_tetr)
     call initialize_constants_of_motion(vperp,z_save,ind_tetr,perpinv)
     t_remain = t_step
     boole_t_finished = .false.
@@ -455,7 +455,7 @@ subroutine create_magnetic_field_file
     use tetra_grid_settings_mod, only: n1,n2,n3
     use gorilla_applets_types_mod, only: g
     use constants, only: pi
-    use tetra_physics_mod, only: vector_potential_rphiz
+    use tetra_physics_mod, only: vector_potential_rphiz, tetra_x1
     use field_mod, only: ipert
     use utils_parallelised_particle_pushing_mod, only: linspace
 

@@ -17,7 +17,7 @@ subroutine calc_diffusion_coefficients(species)
     use utils_data_pre_and_post_processing_mod, only: prepare_next_round_of_parallelised_particle_pushing, &
     calc_collision_coefficients_for_all_tetrahedra, normalise_prism_moments_and_prism_moments_squared, initialize_exit_data
     use llsq_mod, only: llsq
-    use tetra_physics_mod, only: particle_mass,tetra_physics
+    use tetra_physics_mod, only: particle_mass,tetra_physics, pind, tetra_x1
     use constants, only: ev2erg
     use russian_roulette_mod, only: prepare_russian_roulette
     use tetra_grid_settings_mod, only: sfc_s_min
@@ -235,7 +235,7 @@ subroutine calc_density_via_random_walk(species)
     use tetra_grid_settings_mod, only: grid_size, sfc_s_min
     use binsrc_mod, only: binsrc
     use tetra_grid_mod, only: ntetr
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use find_tetra_mod, only: find_tetra
     use utils_scef_electric_potential_mod, only: fill_vector_parts_with_value
     use utils_orbit_timestep_mod, only: calc_particle_weights_and_jperp
@@ -278,7 +278,7 @@ subroutine calc_density_via_random_walk(species)
                 weights%w(n, 1) = 0.0_dp   !drop particles find_tetra can't locate, matches honest-tracing behaviour
                 cycle
             endif
-            z_save = x_particle - tetra_physics(ind_tetr)%x1
+            z_save = x_particle - tetra_x1(:,ind_tetr)
             call calc_particle_weights_and_jperp(n, z_save, vpar_init, vperp_init, ind_tetr, 1, &
                                                  boole_include_potential_in = .false.)
         enddo
@@ -466,7 +466,7 @@ end subroutine get_diffusion_coefficient_data
 
 subroutine calc_convection_coefficient_from_electric_field(species, boole_use_fit_function)
 
-    use tetra_physics_mod, only: tetra_physics
+    use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
     use constants, only: ev2erg
     use gorilla_applets_types_mod, only: dc, in, s, start, g
     use tetra_grid_settings_mod, only: grid_size
@@ -478,12 +478,12 @@ subroutine calc_convection_coefficient_from_electric_field(species, boole_use_fi
 
     do i = 1,grid_size(1)+1
         if (i.eq.1) then
-            electric_field = -tetra_physics(1)%gPhi(1)
+            electric_field = -tetra_physics(pind(1))%gPhi(1)
         elseif (i.eq.grid_size(1)+1) then
-            electric_field = -tetra_physics((grid_size(1)-1)*6*grid_size(2)+1)%gPhi(1)
+            electric_field = -tetra_physics(pind((grid_size(1)-1)*6*grid_size(2)+1))%gPhi(1)
         else
-            electric_field = -0.5_dp*(tetra_physics((i-2)*6*grid_size(2)+1)%gPhi(1) + &
-                                      tetra_physics((i-1)*6*grid_size(2)+1)%gPhi(1))
+            electric_field = -0.5_dp*(tetra_physics(pind((i-2)*6*grid_size(2)+1))%gPhi(1) + &
+                                      tetra_physics(pind((i-1)*6*grid_size(2)+1))%gPhi(1))
         endif
 
         dc%A(i, species) = dc%B(i, species)*start%particle_charge(species)*electric_field/(s%temperature*ev2erg)

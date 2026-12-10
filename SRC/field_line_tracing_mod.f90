@@ -43,7 +43,7 @@ subroutine calc_field_lines
 
     use orbit_timestep_gorilla_mod, only: initialize_gorilla
     use constants, only: ev2erg,pi,echarge
-    use tetra_physics_mod, only: particle_mass,particle_charge,cm_over_e,mag_axis_R0, coord_system, tetra_physics
+    use tetra_physics_mod, only: particle_mass,particle_charge,cm_over_e,mag_axis_R0, coord_system, tetra_physics, pind, tetra_x1
     use omp_lib, only: omp_get_thread_num, omp_get_num_threads, omp_set_num_threads
     use parmot_mod, only: rmu,ro0
     use velo_mod, only: isw_field_type
@@ -102,11 +102,11 @@ print*, 'calc_starting_conditions started'
 print*, 'calc_starting_conditions finished'
 
     max_poloidal_flux = 0
-    min_poloidal_flux = tetra_physics(1)%Aphi1
+    min_poloidal_flux = tetra_physics(pind(1))%Aphi1
     do i = 1, ntetr
-        max_poloidal_flux = max(max_poloidal_flux,tetra_physics(i)%Aphi1 + sum(tetra_physics(i)%gAphi* &
+        max_poloidal_flux = max(max_poloidal_flux,tetra_physics(pind(i))%Aphi1 + sum(tetra_physics(pind(i))%gAphi* &
                             & (verts([1,2,3],tetra_grid(i)%ind_knot(4))-verts([1,2,3],tetra_grid(i)%ind_knot(1)))))
-        min_poloidal_flux = min(min_poloidal_flux,tetra_physics(i)%Aphi1)
+        min_poloidal_flux = min(min_poloidal_flux,tetra_physics(pind(i))%Aphi1)
     enddo
 
         kpart = 0
@@ -222,7 +222,7 @@ subroutine orbit_timestep_gorilla_field_lines(x,vpar,vperp,t_step,boole_initiali
     use pusher_tetra_field_lines_mod, only: pusher_tetra_field_lines
     use tetra_physics_poly_precomp_mod , only: make_precomp_poly_perpinv, initialize_boole_precomp_poly_perpinv, &
         & alloc_precomp_poly_perpinv
-    use tetra_physics_mod, only: tetra_physics,particle_charge,particle_mass,cm_over_e
+    use tetra_physics_mod, only: tetra_physics,particle_charge,particle_mass,cm_over_e, pind, tetra_x1
     use gorilla_settings_mod, only: poly_order
     use orbit_timestep_gorilla_mod, only: check_coordinate_domain
     use supporting_functions_mod, only: bmod_func, vperp_func
@@ -273,9 +273,9 @@ subroutine orbit_timestep_gorilla_field_lines(x,vpar,vperp,t_step,boole_initiali
         endif
 
         if (boole_linear_density_simulation.or.boole_linear_temperature_simulation) then
-            poloidal_flux(n) = tetra_physics(ind_tetr)%Aphi1 + sum(tetra_physics(ind_tetr)%gAphi*(/r,phi,z/)) + &
+            poloidal_flux(n) = tetra_physics(pind(ind_tetr))%Aphi1 + sum(tetra_physics(pind(ind_tetr))%gAphi*(/r,phi,z/)) + &
                                              & cm_over_e*vpar*&
-                                             & (tetra_physics(ind_tetr)%h2_1+sum(tetra_physics(ind_tetr)%gh2*(/r,phi,z/)))
+                                             & (tetra_physics(pind(ind_tetr))%h2_1+sum(tetra_physics(pind(ind_tetr))%gh2*(/r,phi,z/)))
         endif
         if (boole_linear_density_simulation) then
             weights(n,1) = weights(n,1)*linear_profile_factor(poloidal_flux(n)/max_poloidal_flux)
@@ -283,7 +283,7 @@ subroutine orbit_timestep_gorilla_field_lines(x,vpar,vperp,t_step,boole_initiali
 
         if (.not. boole_monoenergetic) then
             !compare with equation 133 of master thesis of Jonatan Schatzlmayr (remaining parts have been added before)
-            phi_elec_func = tetra_physics(ind_tetr)%Phi1 + sum(tetra_physics(ind_tetr)%gPhi*(/r,phi,z/))
+            phi_elec_func = tetra_physics(pind(ind_tetr))%Phi1 + sum(tetra_physics(pind(ind_tetr))%gPhi*(/r,phi,z/))
             if (.not. boole_linear_temperature_simulation) then
                 weights(n,1) = weights(n,1)*sqrt(start_pos_pitch_mat(5,n)*ev2erg)/(energy_eV*ev2erg)**1.5* &
                             & exp(-(start_pos_pitch_mat(5,n)*ev2erg+particle_charge*phi_elec_func)/(energy_eV*ev2erg))
@@ -295,7 +295,7 @@ subroutine orbit_timestep_gorilla_field_lines(x,vpar,vperp,t_step,boole_initiali
         endif
 
         !compute J_perp for perpendicular pressure
-        B = tetra_physics(ind_tetr)%bmod1+sum(tetra_physics(ind_tetr)%gb*(/r,phi,z/))
+        B = tetra_physics(pind(ind_tetr))%bmod1+sum(tetra_physics(pind(ind_tetr))%gb*(/r,phi,z/))
         J_perp(n) = particle_mass*v**2*(1-start_pos_pitch_mat(4,n)**2)*cm_over_e/(2*B)*(-1)
         !-1 because of negative gyrophase
 
@@ -309,7 +309,7 @@ subroutine orbit_timestep_gorilla_field_lines(x,vpar,vperp,t_step,boole_initiali
     vperp2 = vperp**2
 
     !Compute relative particle position
-    z_save = x-tetra_physics(ind_tetr)%x1
+    z_save = x-tetra_x1(:,ind_tetr)
 
     !Compute perpendicular invariant of particle
     perpinv=-0.5d0*vperp2/bmod_func(z_save,ind_tetr)
@@ -476,7 +476,7 @@ subroutine calc_starting_conditions(v0,start_pos_pitch_mat)
     use tetra_grid_mod, only: verts_rphiz, verts_sthetaphi, ntetr
     use find_tetra_mod, only: find_tetra
     use tetra_grid_settings_mod, only: grid_kind
-    use tetra_physics_mod, only: coord_system
+    use tetra_physics_mod, only: coord_system, pind, tetra_x1
     use utils_data_pre_and_post_processing_mod, only: set_seed_for_random_numbers
 
     double precision, intent(in)                                   :: v0
