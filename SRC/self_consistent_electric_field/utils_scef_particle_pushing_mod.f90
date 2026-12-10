@@ -15,6 +15,9 @@ module utils_scef_particle_pushing_mod
     integer, parameter :: n_flux_groups = 8
     real(dp), dimension(:,:,:), allocatable :: flux_local
     !$omp threadprivate(flux_local)
+    !Shell density per time bin (same bins and groups): weighted time spent in each flux shell
+    real(dp), dimension(:,:,:), allocatable :: shell_time_local
+    !$omp threadprivate(shell_time_local)
 
 contains
 
@@ -46,7 +49,7 @@ subroutine parallelised_particle_pushing(species,j,boole_diffusion_coefficient,n
     type(local_rr_t)                                  :: local_rr
     real(dp), dimension(10)                           :: particle_state_for_rr
     real(dp), dimension(:), allocatable               :: marker_shell, shell_sum, shell_sum_sq
-    real(dp), dimension(:,:,:), allocatable           :: flux_total
+    real(dp), dimension(:,:,:), allocatable           :: flux_total, shell_time_total
 
     if (present(n_particles_in)) then
         n_particles = n_particles_in
@@ -74,6 +77,8 @@ subroutine parallelised_particle_pushing(species,j,boole_diffusion_coefficient,n
     if ((in%flux_n_time_bins.gt.0).and.(.not.boole_diffusion_coefficient)) then
         allocate(flux_total(grid_size(1)+1, in%flux_n_time_bins, n_flux_groups))
         flux_total = 0.0_dp
+        allocate(shell_time_total(grid_size(1), in%flux_n_time_bins, n_flux_groups))
+        shell_time_total = 0.0_dp
     endif
 
     !Each marker's density contribution per flux shell (sum and sum of squares over the markers) gives the
@@ -89,7 +94,7 @@ subroutine parallelised_particle_pushing(species,j,boole_diffusion_coefficient,n
 
     !$OMP PARALLEL DEFAULT(NONE) &
     !$OMP& SHARED(counter, kpart,species, in, c, iantithetic, start, j, s, boole_diffusion_coefficient,n_particles,rr,weights, &
-    !$OMP& one_d, flux_total) &
+    !$OMP& one_d, flux_total, shell_time_total) &
     !$OMP& REDUCTION(+:t_tot) &
     !$OMP& PRIVATE(p,l,n,i,x,v_save,vpar,vperp,t,ind_tetr,iface,local_tetr_moments,local_counter,particle_status,t_step_s,k,v, &
     !$OMP& vpar_save, vperp_save, particle_state_for_rr, v_init) &
@@ -98,6 +103,8 @@ subroutine parallelised_particle_pushing(species,j,boole_diffusion_coefficient,n
     if ((in%flux_n_time_bins.gt.0).and.(.not.boole_diffusion_coefficient)) then
         allocate(flux_local(size(flux_total,1), size(flux_total,2), size(flux_total,3)))
         flux_local = 0.0_dp
+        allocate(shell_time_local(size(shell_time_total,1), size(shell_time_total,2), size(shell_time_total,3)))
+        shell_time_local = 0.0_dp
     endif
     !Dynamic scheduling: marker lifetimes differ by orders of magnitude (long-lived ions in the core),
     !so fixed blocks of markers per thread leave most threads idle. The random numbers are seeded per
@@ -209,13 +216,15 @@ subroutine parallelised_particle_pushing(species,j,boole_diffusion_coefficient,n
     if (allocated(flux_local)) then
         !$omp critical (scef_flux_sum)
         flux_total = flux_total + flux_local
+        shell_time_total = shell_time_total + shell_time_local
         !$omp end critical (scef_flux_sum)
-        deallocate(flux_local)
+        deallocate(flux_local, shell_time_local)
     endif
     !$OMP END PARALLEL
     if (allocated(flux_total)) then
         call write_radial_flux(species, j, n_particles, flux_total)
-        deallocate(flux_total)
+        call write_shell_density(species, j, n_particles, shell_time_total)
+        deallocate(flux_total, shell_time_total)
     endif
 
     !The serial code after this (e.g. the electron random walk) draws from the master thread's stream, whose
@@ -374,6 +383,8 @@ subroutine orbit_timestep_gorilla_self_consistent_ef(x,vpar,vperp,t,particle_sta
 
         if (allocated(flux_local)) call record_radial_crossing(ind_tetr_save, ind_tetr, x, &
                                             t%confined + t%step - t%remain, start%t(species), real(weights%w(n,species),dp), n)
+        if (allocated(shell_time_local)) call record_shell_time(ind_tetr_save, t%confined + t%step - t%remain - 0.5_dp*t_pass, &
+                                            start%t(species), real(weights%w(n,species),dp)*t_pass, n)
 
         call update_local_tetr_moments(local_tetr_moments,ind_tetr_save,n,optional_quantities,species)
         if (present(marker_shell) .and. allocated(g%shell_of_prism)) then
@@ -562,6 +573,67 @@ subroutine record_radial_crossing(ind_tetr_old, ind_tetr_new, x, t_now, t_total,
     endif
 
 end subroutine record_radial_crossing
+
+subroutine record_shell_time(ind_tetr, t_mid, t_total, wt, n)
+
+    !Adds weight * time spent (one pushing step) to the flux shell of the tetrahedron, in the time bin of the
+    !step's midpoint (steps are much shorter than a bin).
+
+    use gorilla_applets_types_mod, only: g, in
+
+    integer, intent(in)  :: ind_tetr, n
+    real(dp), intent(in) :: t_mid, t_total, wt
+    integer :: ns, ibin, igroup
+
+    if (.not.allocated(g%shell_of_prism)) return
+    if (ind_tetr.le.0) return
+    ns = g%shell_of_prism((ind_tetr-1)/3+1)
+    ibin = min(max(int(t_mid/t_total*in%flux_n_time_bins) + 1, 1), in%flux_n_time_bins)
+    igroup = mod(n-1, n_flux_groups) + 1
+    shell_time_local(ns, ibin, igroup) = shell_time_local(ns, ibin, igroup) + wt
+
+end subroutine record_shell_time
+
+subroutine write_shell_density(species, j, n_particles, shell_time_total)
+
+    !shell_density_species<species>_<j>.dat: per flux shell ns (s_ns..s_ns+1) and time bin, the mean density
+    !in the bin, sum(w * dt) / N * n_groups / (bin width * shell volume) [cm^-3], per marker group (same
+    !normalisation as the radial flux: the mean over the groups is the estimate).
+
+    use gorilla_applets_types_mod, only: g, in, start, output
+    use tetra_grid_settings_mod, only: grid_size
+
+    integer, intent(in) :: species, j, n_particles
+    real(dp), dimension(:,:,:), intent(in) :: shell_time_total
+    integer :: ib, unit_dens, ns, ind_prism
+    character(len=100) :: filename
+    real(dp) :: dt_bin
+    real(dp), dimension(:), allocatable :: shell_volume
+
+    allocate(shell_volume(grid_size(1)))
+    shell_volume = 0.0_dp
+    do ind_prism = 1, size(g%shell_of_prism)
+        ns = g%shell_of_prism(ind_prism)
+        shell_volume(ns) = shell_volume(ns) + output%prism_volumes(ind_prism)
+    enddo
+    dt_bin = start%t(species)/in%flux_n_time_bins
+
+    write(filename,'(a,i0,a,i0,a)') 'shell_density_species', species, '_', j, '.dat'
+    open(newunit=unit_dens, file=trim(filename), status='replace')
+    write(unit_dens,'(a,i0,a,i0,a,es16.8,a,i0)') '# n_bins ', in%flux_n_time_bins, ' n_groups ', n_flux_groups, &
+        ' tracing_time[s] ', start%t(species), ' n_markers ', n_particles
+    write(unit_dens,'(a)') '# ns s_inner s_outer bin t_start[s] t_end[s] density_per_group(1..n_groups) [cm^-3]'
+    do ns = 1, grid_size(1)
+        do ib = 1, in%flux_n_time_bins
+            write(unit_dens,'(i5,2es20.12,i5,2es16.8,*(es20.11))') ns, g%s_vertices(ns), g%s_vertices(ns+1), ib, &
+                dt_bin*(ib-1), dt_bin*ib, &
+                shell_time_total(ns, ib, :)/n_particles*n_flux_groups/(dt_bin*max(shell_volume(ns), tiny(1.0_dp)))
+        enddo
+    enddo
+    close(unit_dens)
+    print*, 'shell density of species ', species, ' written to ', trim(filename)
+
+end subroutine write_shell_density
 
 subroutine write_radial_flux(species, j, n_particles, flux_total)
 
