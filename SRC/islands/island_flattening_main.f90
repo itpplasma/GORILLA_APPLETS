@@ -240,7 +240,7 @@ contains
         if (cell /= -1) then
             r = minor_radius(x)
             e_r = [(x(1) - R0_analytic_circ)/r, 0.0_dp, x(3)/r]
-            call displace_by_straight_line(x, cell, face, ddr*dt*e_r, vpar, vperp)
+            call displace_by_straight_line(x, cell, face, ddr*dt*e_r, vpar, vperp, 1.0_dp, .false.)
         end if
         if (cell == -1) then
             r = minor_radius(x)
