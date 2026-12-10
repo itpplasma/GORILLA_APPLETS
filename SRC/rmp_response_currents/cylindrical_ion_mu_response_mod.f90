@@ -7,12 +7,15 @@ module cylindrical_ion_mu_response_mod
     use cylindrical_electron_response_mod, only: restore_cylindrical_energy
     implicit none
     private
-    public :: ion_mu_geometry,ion_mu_source,ion_mu_deposit,assemble_cylindrical_ion_mu, &
+    public :: ion_mu_geometry,ion_mu_source,ion_mu_source_geometry,ion_mu_deposit,assemble_cylindrical_ion_mu, &
         assemble_diffused_ion_mu
 contains
-    subroutine ion_mu_geometry(bg,wave,lambda,mu_ref,field,gyro,measure,w)
+    subroutine ion_mu_geometry(bg,wave,lambda,mu_ref,field,gyro,measure,w,metric)
+        ! metric (optional): local |grad r| of the radial label r of the Fourier basis
+        ! exp(i k_r r), so the physical radial wavenumber is k_r |grad r|. Absent: cylinder.
         real(dp),intent(in) :: bg(14),wave(:),lambda,mu_ref,field
         real(dp),intent(out) :: gyro(size(wave)),measure,w
+        real(dp),intent(in),optional :: metric
         real(dp) :: a,rho
         if(min(field,mu_ref,bg(7),bg(13))<=0.or.lambda<0) error stop 'invalid mu geometry'
         a=mu_ref*field/bg(7)**2
@@ -20,16 +23,32 @@ contains
         measure=a*exp(-(a-1)*lambda)
         ! omega_c scales with actual B. bg(14) also retains the explicit KIM FLR scale.
         rho=sqrt(2*w)*bg(14)*bg(13)/field
-        gyro=bessel_j0(rho*sqrt(bg(2)**2+wave**2))
+        if(present(metric)) then
+            gyro=bessel_j0(rho*sqrt(bg(2)**2+(metric*wave)**2))
+        else
+            gyro=bessel_j0(rho*sqrt(bg(2)**2+wave**2))
+        end if
     end subroutine
 
-    subroutine ion_mu_source(bg,wave,lambda,mu_ref,field,vpar,phase,clight,source)
+    subroutine ion_mu_source(bg,wave,lambda,mu_ref,field,vpar,phase,clight,source,metric)
         real(dp),intent(in) :: bg(14),wave(:),lambda,mu_ref,field,vpar,clight
         complex(dp),intent(in) :: phase(size(wave))
         complex(dp),intent(out) :: source(size(wave),3)
+        real(dp),intent(in),optional :: metric
         complex(dp),parameter :: ii=(0.0_dp,1.0_dp)
-        real(dp) :: gyro(size(wave)),measure,w,u,force
-        call ion_mu_geometry(bg,wave,lambda,mu_ref,field,gyro,measure,w)
+        real(dp) :: gyro(size(wave)),measure,w
+        call ion_mu_geometry(bg,wave,lambda,mu_ref,field,gyro,measure,w,metric)
+        call ion_mu_source_geometry(bg,gyro,w,vpar,phase,clight,source)
+    end subroutine
+
+    subroutine ion_mu_source_geometry(bg,gyro,w,vpar,phase,clight,source)
+        ! ion_mu_source with the geometry (gyro, w of ion_mu_geometry) given, e.g. cached
+        ! for a path whose background and field are constant.
+        real(dp),intent(in) :: bg(14),gyro(:),w,vpar,clight
+        complex(dp),intent(in) :: phase(size(gyro))
+        complex(dp),intent(out) :: source(size(gyro),3)
+        complex(dp),parameter :: ii=(0.0_dp,1.0_dp)
+        real(dp) :: u,force
         u=vpar/bg(7)
         force=bg(9)+bg(10)*(w+u*u/2)
         source(:,1)=ii*clight*bg(2)/bg(13)*force*gyro*phase
@@ -38,14 +57,15 @@ contains
         source(:,3)=bg(6)*(u*u-1)*phase
     end subroutine
 
-    subroutine ion_mu_deposit(bg,wave,lambda,mu_ref,field,v0,clight,integrals,result)
+    subroutine ion_mu_deposit(bg,wave,lambda,mu_ref,field,v0,clight,integrals,result,metric)
         real(dp),intent(in) :: bg(14),wave(:),lambda,mu_ref,field,v0,clight
         complex(dp),intent(in) :: integrals(size(wave),3)
         complex(dp),intent(out) :: result(size(wave),size(wave),9)
+        real(dp),intent(in),optional :: metric
         real(dp),parameter :: pi=acos(-1.0_dp)
         real(dp) :: gyro(size(wave)),measure,w,qn,p0
         integer :: row,col
-        call ion_mu_geometry(bg,wave,lambda,mu_ref,field,gyro,measure,w)
+        call ion_mu_geometry(bg,wave,lambda,mu_ref,field,gyro,measure,w,metric)
         qn=bg(7)**2*bg(13)/(4*pi*bg(5)**2*bg(8)*clight)
         p0=(v0/bg(7))**2-1
         do col=1,size(wave)
@@ -67,59 +87,77 @@ contains
         complex(dp),allocatable,intent(out) :: exact(:,:,:),bare(:,:,:)
         real(dp),parameter :: pi=acos(-1.0_dp)
         complex(dp),parameter :: ii=(0.0_dp,1.0_dp)
-        real(dp) :: wave(2*M+1),gyro(2*M+1),measure,w,vt,pref,qn,force
-        complex(dp) :: moments(0:3,0:3),restored(0:3,0:3),local(9),full(4),phase,cp,cb
+        real(dp) :: wave(2*M+1)
+        real(dp),allocatable :: gyro(:,:),measure(:),w(:),vt(:),pref(:),qn(:),force(:)
+        complex(dp),allocatable :: cp(:),cb(:),moments(:,:,:),restored(:,:,:)
+        complex(dp) :: local(9),full(4),phase
         integer :: N,d,j,row,col,info
+        logical :: failed_bare,failed_conserving
         N=size(background,1);d=2*M+1
         if(size(background,2)/=14.or.N<d.or.M<0.or.L<=0.or.clight<=0) &
             error stop 'invalid fixed-mu background'
         if(model/=0.and.model/=1) error stop 'fixed-mu closure supports OU models 0/1'
         allocate(exact(d,d,4),bare(d,d,9));exact=0;bare=0
         wave=2*pi*real([(j-M-1,j=1,d)],dp)/L
+        ! Per-point resolvents and geometry, then columns in parallel. Each element still
+        ! accumulates over j in increasing order on one thread: the result equals the serial sum.
+        allocate(gyro(d,N),measure(N),w(N),vt(N),pref(N),qn(N),force(N),cp(N),cb(N))
+        allocate(moments(0:3,0:3,N),restored(0:3,0:3,N))
+        failed_bare=.false.;failed_conserving=.false.
+        !$omp parallel do schedule(dynamic,16) default(shared) private(j,info) &
+        !$omp reduction(.or.:failed_bare,failed_conserving)
         do j=1,N
-            vt=background(j,7)
-            call cylindrical_ou_resolvent(background(j,3)*vt/background(j,6), &
-                -background(j,4)/background(j,6),moments,info,refinement)
-            if(info/=0) error stop 'fixed-mu bare resolvent failed'
-            restored=moments
-            if(model==1) then
-                call restore_cylindrical_energy(restored,background(j,3)*vt/background(j,6), &
+            vt(j)=background(j,7)
+            call cylindrical_ou_resolvent(background(j,3)*vt(j)/background(j,6), &
+                -background(j,4)/background(j,6),moments(:,:,j),info,refinement)
+            if(info/=0) failed_bare=.true.
+            restored(:,:,j)=moments(:,:,j)
+            if(model==1.and.info==0) then
+                call restore_cylindrical_energy(restored(:,:,j),background(j,3)*vt(j)/background(j,6), &
                     -background(j,4)/background(j,6),info)
-                if(info/=0) error stop 'fixed-mu conserving resolvent failed'
+                if(info/=0) failed_conserving=.true.
             end if
-            call ion_mu_geometry(background(j,:),wave,lambda,mu_ref,background(j,13),gyro,measure,w)
-            pref=1/(4*pi*background(j,5)**2)
-            qn=pref*vt**2*background(j,13)/(background(j,8)*clight)
-            cp=ii*pref*vt**2*background(j,2)/(background(j,8)*background(j,6))
-            cb=-pref*vt**3/(background(j,8)*background(j,6)*clight)
-            force=background(j,9)+background(j,10)*w
-            do col=1,d
+            call ion_mu_geometry(background(j,:),wave,lambda,mu_ref,background(j,13),gyro(:,j),measure(j),w(j))
+            pref(j)=1/(4*pi*background(j,5)**2)
+            qn(j)=pref(j)*vt(j)**2*background(j,13)/(background(j,8)*clight)
+            cp(j)=ii*pref(j)*vt(j)**2*background(j,2)/(background(j,8)*background(j,6))
+            cb(j)=-pref(j)*vt(j)**3/(background(j,8)*background(j,6)*clight)
+            force(j)=background(j,9)+background(j,10)*w(j)
+        end do
+        !$omp end parallel do
+        if(failed_bare) error stop 'fixed-mu bare resolvent failed'
+        if(failed_conserving) error stop 'fixed-mu conserving resolvent failed'
+        !$omp parallel do schedule(dynamic) default(shared) private(col,j,row,local,full,phase)
+        do col=1,d
+            do j=1,N
                 do row=1,d
-                    call particle_channels(moments,local(1:4))
-                    call particle_channels(restored,full)
-                    local(5)=cp/qn*gyro(col)*(force*(moments(2,0)-moments(0,0)) &
-                        +background(j,10)/2*(moments(2,2)-moments(0,2)))
-                    local(6)=cb/qn*gyro(col)*(force*(moments(2,1)-moments(0,1)) &
-                        +background(j,10)/2*(moments(2,3)-moments(0,3)))
-                    local(7)=qn*measure*gyro(row)*(moments(0,2)-moments(0,0))
-                    local(8)=qn*measure*gyro(row)*vt*(moments(1,2)-moments(1,0))
-                    local(9)=moments(2,2)-moments(2,0)-moments(0,2)+moments(0,0)
+                    call particle_channels(j,row,col,moments(:,:,j),local(1:4))
+                    call particle_channels(j,row,col,restored(:,:,j),full)
+                    local(5)=cp(j)/qn(j)*gyro(col,j)*(force(j)*(moments(2,0,j)-moments(0,0,j)) &
+                        +background(j,10)/2*(moments(2,2,j)-moments(0,2,j)))
+                    local(6)=cb(j)/qn(j)*gyro(col,j)*(force(j)*(moments(2,1,j)-moments(0,1,j)) &
+                        +background(j,10)/2*(moments(2,3,j)-moments(0,3,j)))
+                    local(7)=qn(j)*measure(j)*gyro(row,j)*(moments(0,2,j)-moments(0,0,j))
+                    local(8)=qn(j)*measure(j)*gyro(row,j)*vt(j)*(moments(1,2,j)-moments(1,0,j))
+                    local(9)=moments(2,2,j)-moments(2,0,j)-moments(0,2,j)+moments(0,0,j)
                     phase=exp(ii*(wave(col)-wave(row))*background(j,1))/N
                     bare(row,col,:)=bare(row,col,:)+phase*local
                     exact(row,col,:)=exact(row,col,:)+phase*full
                 end do
             end do
         end do
+        !$omp end parallel do
     contains
-        subroutine particle_channels(mom,result)
+        subroutine particle_channels(j,row,col,mom,result)
+            integer,intent(in) :: j,row,col
             complex(dp),intent(in) :: mom(0:3,0:3)
             complex(dp),intent(out) :: result(4)
             real(dp) :: product
-            product=measure*gyro(row)*gyro(col)
-            result(1)=-pref*measure+cp*product*(force*mom(0,0)+background(j,10)/2*mom(0,2))
-            result(2)=cb*product*(force*mom(0,1)+background(j,10)/2*mom(0,3))
-            result(3)=vt*cp*product*(force*mom(1,0)+background(j,10)/2*mom(1,2))
-            result(4)=vt*cb*product*(force*mom(1,1)+background(j,10)/2*mom(1,3))
+            product=measure(j)*gyro(row,j)*gyro(col,j)
+            result(1)=-pref(j)*measure(j)+cp(j)*product*(force(j)*mom(0,0)+background(j,10)/2*mom(0,2))
+            result(2)=cb(j)*product*(force(j)*mom(0,1)+background(j,10)/2*mom(0,3))
+            result(3)=vt(j)*cp(j)*product*(force(j)*mom(1,0)+background(j,10)/2*mom(1,2))
+            result(4)=vt(j)*cb(j)*product*(force(j)*mom(1,1)+background(j,10)/2*mom(1,3))
         end subroutine
     end subroutine
     subroutine assemble_diffused_ion_mu(background,M,L,clight,lambda,mu_ref,model,diffusion,exact,bare)
