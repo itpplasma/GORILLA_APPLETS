@@ -111,7 +111,7 @@ subroutine initialize_particle_source
 
     integer :: k
 
-    if (in%n_source_updates.gt.0 .and. .not.allocated(desired_density%value)) then
+    if (((in%n_source_updates.gt.0) .or. in%boole_phi1_only) .and. .not.allocated(desired_density%value)) then
         print*, 'Error: initialize_particle_source called before calc_desired_density_profile.'
         stop
     endif
@@ -119,7 +119,7 @@ subroutine initialize_particle_source
     if (.not.allocated(particle_source%value)) allocate(particle_source%value(grid_size(1)+1))
     if (.not.allocated(particle_source%grad))  allocate(particle_source%grad(grid_size(1)))
 
-    if (in%n_source_updates.gt.0) then
+    if ((in%n_source_updates.gt.0) .or. in%boole_phi1_only) then
         particle_source%value(:) = desired_density%value(:)
     else
         particle_source%value(:) = in%density

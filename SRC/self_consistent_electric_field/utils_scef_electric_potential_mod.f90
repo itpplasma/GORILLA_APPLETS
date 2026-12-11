@@ -48,7 +48,8 @@ subroutine perform_electric_potential_update(i)
         stop
     endif
 
-    one_d%boole_print_densities = (in%update_dimension.eq.1)   !flux-shell densities exist only for 1D updates
+    !flux-shell densities: needed for 1D updates; in the Phi1 mode only as a diagnostic (drift of the averages)
+    one_d%boole_print_densities = (in%update_dimension.eq.1) .or. in%boole_phi1_only
 
     call calc_phi_elec_from_rho(i)
 
@@ -79,6 +80,8 @@ function calc_quasineutrality_mismatch() result(mismatch)
         !expected value of numer/denom from noise alone: <|x|> = sqrt(2/pi)*sigma for Gaussian x
         if (allocated(one_d%sigma) .and. (denom > 0.0_dp)) one_d%mismatch_noise = sqrt(2.0_dp/pi) &
             *sum(sqrt(one_d%sigma(:,1)**2 + one_d%sigma(:,2)**2) * g%s_shell_volumes)/denom
+    elseif (in%boole_phi1_only) then
+        call calc_insurface_mismatch(numer, denom)
     else
         numer = sum(abs(real(output%prism_moments(1,:,1)) - real(output%prism_moments(1,:,2))) * output%prism_volumes)
         denom = sum((real(output%prism_moments(1,:,1)) + real(output%prism_moments(1,:,2))) * output%prism_volumes)
@@ -91,6 +94,76 @@ function calc_quasineutrality_mismatch() result(mismatch)
     endif
 
 end function calc_quasineutrality_mismatch
+
+subroutine calc_insurface_mismatch(numer, denom)
+
+    !Phi1 mode: charge imbalance within the flux surfaces, on the cells of the 3D update (the hexahedra that
+    !share one contributing vertex). For each cell c in shell s: x_c = (n_i - n_e)_c - <n_i - n_e>_s; the
+    !mismatch is sum_c |x_c| V_c / sum_c (n_i + n_e)_c V_c. Also prints the volume-rms relative variation of
+    !each species within the surfaces, (n_c - <n>_s)/<n>_s, which at Phi1 = 0 is the ion pattern alone.
+
+    use gorilla_applets_types_mod, only: g, output
+    use tetra_grid_mod, only: nvert
+    use tetra_grid_settings_mod, only: grid_size
+
+    real(dp), intent(out) :: numer, denom
+    integer :: ih, is, v, ns, ntheta, species
+    real(dp), dimension(:,:), allocatable :: nv_cell        !(nvert, 2) density*volume per cell
+    integer, dimension(:), allocatable :: shell_of_cell
+    real(dp), dimension(grid_size(1),2) :: nv_shell
+    real(dp), dimension(grid_size(1)) :: v_shell
+    real(dp) :: x, rms(2), vtot, nbar
+
+    ns = grid_size(1)
+    ntheta = grid_size(3)
+    allocate(nv_cell(nvert,2), shell_of_cell(nvert))
+    nv_cell = 0.0_dp
+    shell_of_cell = 0
+    nv_shell = 0.0_dp
+    v_shell = 0.0_dp
+    do ih = 1, size(g%hexa_to_vert)
+        v = g%hexa_to_vert(ih)
+        if (v.le.0) cycle
+        is = mod((ih-1)/ntheta, ns) + 1
+        do species = 1,2
+            x = real(output%prism_moments(1,2*ih-1,species))*output%prism_volumes(2*ih-1) + &
+                real(output%prism_moments(1,2*ih,species))*output%prism_volumes(2*ih)
+            nv_cell(v,species) = nv_cell(v,species) + x
+            nv_shell(is,species) = nv_shell(is,species) + x
+        enddo
+        v_shell(is) = v_shell(is) + output%prism_volumes(2*ih-1) + output%prism_volumes(2*ih)
+        shell_of_cell(v) = is     !both shells of a cell pair: the outer one labels it (same pair -> same mean)
+    enddo
+    !a cell spans the shell pair (js-1, js): use the mean over the pair
+    do is = 2, ns, 2
+        nv_shell(is,:) = nv_shell(is,:) + nv_shell(is-1,:)
+        v_shell(is) = v_shell(is) + v_shell(is-1)
+        nv_shell(is-1,:) = nv_shell(is,:)
+        v_shell(is-1) = v_shell(is)
+    enddo
+
+    numer = 0.0_dp
+    denom = 0.0_dp
+    rms = 0.0_dp
+    vtot = 0.0_dp
+    do v = 1, nvert
+        is = shell_of_cell(v)
+        if (is.le.0) cycle   !separate test: Fortran does not short-circuit .or.
+        if ((g%vol_vert(v).le.0.0_dp) .or. (v_shell(is).le.0.0_dp)) cycle
+        x = (nv_cell(v,1) - nv_cell(v,2)) - (nv_shell(is,1) - nv_shell(is,2))/v_shell(is)*g%vol_vert(v)
+        numer = numer + abs(x)
+        denom = denom + nv_cell(v,1) + nv_cell(v,2)
+        do species = 1,2
+            nbar = nv_shell(is,species)/v_shell(is)
+            if (nbar.gt.0.0_dp) rms(species) = rms(species) + g%vol_vert(v)*(nv_cell(v,species)/g%vol_vert(v)/nbar - 1.0_dp)**2
+        enddo
+        vtot = vtot + g%vol_vert(v)
+    enddo
+    if (vtot.gt.0.0_dp) rms = sqrt(rms/vtot)
+    print*, 'Phi1 mode: volume-rms relative density variation within the flux surfaces: ions ', rms(1), &
+            ', electrons ', rms(2)
+
+end subroutine calc_insurface_mismatch
 
 subroutine calc_phi_elec_from_rho(i)
 
@@ -119,6 +192,7 @@ subroutine calc_phi_elec_from_rho(i)
         call calc_average_charge_density_per_flux_layer(i)
         call calc_rho_on_vertices
     else
+        if (in%boole_phi1_only) call calc_average_charge_density_per_flux_layer(i)   !diagnostic shell densities
         call calc_rho_on_vertices_3d
     endif
 
@@ -256,6 +330,37 @@ subroutine read_restart_phi
     print*, 'restart: electric potential read from ', trim(in%restart_phi_file)
 
 end subroutine read_restart_phi
+
+subroutine read_restart_phi_3d
+
+    !Start from the full 3D potential of an earlier 3D run (restart_phi_3d_file = a
+    !phi_elec_after_electric_potential_update_*_*.dat, one value per vertex). Replaces restart_phi_file.
+
+    use gorilla_applets_types_mod, only: in
+    use tetra_grid_mod, only: nvert
+    use tetra_physics_mod, only: make_tetra_physics, phi_elec, coord_system
+    use field_mod, only: ipert
+
+    integer :: v, file_id, ios
+
+    open(newunit = file_id, file = trim(in%restart_phi_3d_file), status = 'old', action = 'read', iostat = ios)
+    if (ios.ne.0) then
+        print*, 'Error: cannot open restart_phi_3d_file ', trim(in%restart_phi_3d_file)
+        stop
+    endif
+    do v = 1, nvert
+        read(file_id, *, iostat = ios) phi_elec(v)
+        if (ios.ne.0) then
+            print*, 'Error: restart_phi_3d_file ', trim(in%restart_phi_3d_file), ' has fewer than nvert values'
+            stop
+        endif
+    enddo
+    close(file_id)
+
+    call make_tetra_physics(coord_system, ipert, boole_keep_phi_elec=.true.)
+    print*, 'restart: 3D electric potential read from ', trim(in%restart_phi_3d_file)
+
+end subroutine read_restart_phi_3d
 
 subroutine calc_average_charge_density_per_flux_layer(i)
 
@@ -438,9 +543,9 @@ subroutine calc_rho_on_vertices_3d
     use gorilla_applets_types_mod, only: g, ep, in, output, start
     use tetra_grid_settings_mod, only: grid_size
 
-    integer :: ns, nphi, ntheta, ih, species, js, jtheta, jphi, js_last_even
+    integer :: ns, nphi, ntheta, ih, species, js, jtheta, jphi, js_last_even, is
     real(dp) :: charge_times_volume, total_charge
-    real(dp), dimension(grid_size(1)) :: ds
+    real(dp), dimension(grid_size(1)) :: ds, shell_charge, shell_volume
     real(dp), dimension(:,:,:), allocatable :: rho   !(theta, s, phi): same memory order as the vertex index
 
     ns = grid_size(1)
@@ -448,6 +553,23 @@ subroutine calc_rho_on_vertices_3d
     ntheta = grid_size(3)
     js_last_even = ns - mod(ns,2)
     ds = g%s_vertices(2:ns+1) - g%s_vertices(1:ns)
+
+    !Phi1 mode: mean charge density of every flux shell, removed from its hexahedra below, so that only the
+    !variation within the flux surfaces drives the update (the flux-surface part Phi0 stays fixed)
+    shell_charge = 0.0_dp
+    shell_volume = 0.0_dp
+    if (in%boole_phi1_only) then
+        do ih = 1, size(g%hexa_to_vert)
+            is = mod((ih-1)/ntheta, ns) + 1
+            do species = 1, in%n_species
+                shell_charge(is) = shell_charge(is) + start%particle_charge(species) * &
+                    (real(output%prism_moments(1,2*ih-1,species))*output%prism_volumes(2*ih-1) + &
+                     real(output%prism_moments(1,2*ih,species))*output%prism_volumes(2*ih))
+            enddo
+            shell_volume(is) = shell_volume(is) + output%prism_volumes(2*ih-1) + output%prism_volumes(2*ih)
+        enddo
+        where (shell_volume.gt.0.0_dp) shell_charge = shell_charge/shell_volume
+    endif
 
     !1) Contributing vertices
     ep%rho_vert = 0.0_dp
@@ -459,6 +581,11 @@ subroutine calc_rho_on_vertices_3d
                 (real(output%prism_moments(1,2*ih-1,species))*output%prism_volumes(2*ih-1) + &
                  real(output%prism_moments(1,2*ih,species))*output%prism_volumes(2*ih))
         enddo
+        if (in%boole_phi1_only) then
+            is = mod((ih-1)/ntheta, ns) + 1
+            charge_times_volume = charge_times_volume - shell_charge(is) * &
+                (output%prism_volumes(2*ih-1) + output%prism_volumes(2*ih))
+        endif
         total_charge = total_charge + charge_times_volume
         if (g%hexa_to_vert(ih).gt.0) ep%rho_vert(g%hexa_to_vert(ih)) = ep%rho_vert(g%hexa_to_vert(ih)) + charge_times_volume
     enddo
@@ -488,7 +615,8 @@ subroutine calc_rho_on_vertices_3d
     enddo
     rho(:,1,:) = rho(:,2,:) + (rho(:,2,:) - rho(:,3,:))*(ds(1)/ds(2))
     if (mod(ns,2).eq.1) rho(:,ns,:) = rho(:,ns-1,:) + (rho(:,ns-1,:) - rho(:,ns-2,:))*(ds(ns-1)/ds(ns-2))
-    rho(:,ns+1,:) = -total_charge/sum(output%prism_volumes)
+    rho(:,ns+1,:) = -total_charge/sum(output%prism_volumes)   !Phi1 mode: total_charge = 0 up to round-off
+    if (in%boole_phi1_only) rho(:,ns+1,:) = 0.0_dp               !no Phi1 step on the boundary
 
     ep%rho_vert = reshape(rho, [size(ep%rho_vert)])
 

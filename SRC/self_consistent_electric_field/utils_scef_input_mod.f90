@@ -12,7 +12,8 @@ subroutine read_self_consistent_electric_field_inp_into_type
 
     real(dp) :: time_step,energy_eV,n_particles, density, source_relaxation_factor, quasineutrality_tol, diffusion_scan_s0, diffusion_tau, &
                 diffusion_tau_collisions, edge_buffer_width, noise_tolerance_factor, potential_relaxation_factor
-    character(len=256) :: restart_phi_file, restart_source_file
+    character(len=256) :: restart_phi_file, restart_source_file, restart_phi_3d_file
+    logical :: boole_phi1_only
     logical :: boole_adaptive_relaxation, boole_measured_drift
     real(dp) :: thermodiffusion_coefficient, ion_tracing_time_limit, diffusion_sigma_A_target, diffusion_max_spread_cells
     character(len=256) :: thermodiffusion_table_file
@@ -41,7 +42,8 @@ subroutine read_self_consistent_electric_field_inp_into_type
     & diffusion_tau_collisions, edge_buffer_width, noise_tolerance_factor, potential_relaxation_factor, &
     & boole_adaptive_relaxation, restart_phi_file, restart_source_file, thermodiffusion_coefficient, &
     & ion_tracing_time_limit, diffusion_sigma_A_target, diffusion_max_spread_cells, thermodiffusion_table_file, &
-    & boole_measured_drift, flux_n_time_bins, diffusion_ns_min, diffusion_ns_max, diffusion_fill_file
+    & boole_measured_drift, flux_n_time_bins, diffusion_ns_min, diffusion_ns_max, diffusion_fill_file, &
+    & boole_phi1_only, restart_phi_3d_file
 
     quasineutrality_tol = 0.0_dp   !optional in the .inp: no early exit unless set
     i_collision_mode = 1           !optional: full collision operator
@@ -65,6 +67,8 @@ subroutine read_self_consistent_electric_field_inp_into_type
     diffusion_ns_min = 0                  !optional: calibrate all flux surfaces
     diffusion_ns_max = 0
     diffusion_fill_file = ''
+    boole_phi1_only = .false.             !optional: update the full 3D potential
+    restart_phi_3d_file = ''              !optional: no 3D restart potential
     open(newunit = s_inp_unit, file='self_consistent_ef.inp', status='unknown')
     read(s_inp_unit,nml=self_consistent_ef_nml)
     close(s_inp_unit)
@@ -127,6 +131,8 @@ subroutine read_self_consistent_electric_field_inp_into_type
     in%diffusion_ns_min = diffusion_ns_min
     in%diffusion_ns_max = diffusion_ns_max
     in%diffusion_fill_file = diffusion_fill_file
+    in%boole_phi1_only = boole_phi1_only
+    in%restart_phi_3d_file = restart_phi_3d_file
     if (in%diffusion_ns_min.gt.0) then
         if ((in%diffusion_ns_min.lt.2).or.(in%diffusion_ns_max.lt.in%diffusion_ns_min).or. &
             (len_trim(in%diffusion_fill_file).eq.0).or.(in%diffusion_scan_s0.gt.0.0_dp)) then
@@ -247,9 +253,28 @@ subroutine print_errors_for_bad_inputs
         stop
     endif
 
-    if ((in%boole_adaptive_relaxation .or. (len_trim(in%restart_phi_file).gt.0)) .and. &
-        ((in%update_dimension.ne.1) .or. in%boole_static_ne)) then
-        print*, 'Error: boole_adaptive_relaxation and restart_phi_file need update_dimension = 1 and boole_static_ne = .false.'
+    if (in%boole_adaptive_relaxation .and. ((in%update_dimension.ne.1) .or. in%boole_static_ne)) then
+        print*, 'Error: boole_adaptive_relaxation needs update_dimension = 1 and boole_static_ne = .false.'
+        print*, 'Program terminated'
+        stop
+    endif
+
+    if ((len_trim(in%restart_phi_file).gt.0) .and. in%boole_static_ne) then
+        print*, 'Error: restart_phi_file needs boole_static_ne = .false.'
+        print*, 'Program terminated'
+        stop
+    endif
+
+    if ((len_trim(in%restart_phi_3d_file).gt.0) .and. (in%update_dimension.ne.3)) then
+        print*, 'Error: restart_phi_3d_file needs update_dimension = 3.'
+        print*, 'Program terminated'
+        stop
+    endif
+
+    if (in%boole_phi1_only .and. ((in%update_dimension.ne.3) .or. (in%n_source_updates.gt.0) .or. &
+        (len_trim(in%restart_source_file).gt.0))) then
+        print*, 'Error: boole_phi1_only needs update_dimension = 3, n_source_updates = 0 and no restart_source_file &
+                 &(markers are loaded at the target density).'
         print*, 'Program terminated'
         stop
     endif

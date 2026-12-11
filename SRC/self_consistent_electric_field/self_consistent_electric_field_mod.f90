@@ -26,7 +26,7 @@ subroutine calc_self_consistent_electric_field
     use utils_scef_particle_init_mod, only: calc_starting_conditions, calc_desired_density_profile, &
     initialize_particle_source, update_particle_source, write_particle_source, read_restart_particle_source
     use utils_scef_electric_potential_mod, only: allocate_electric_potential_type, initialize_flux_shell_grid, &
-    delete_scef_output_files, initialize_3d_update_grid, read_restart_phi
+    delete_scef_output_files, initialize_3d_update_grid, read_restart_phi, read_restart_phi_3d
     use utils_scef_diffusion_mod, only: calc_diffusion_coefficients
 
     integer :: species, source_step, n_converged
@@ -44,13 +44,15 @@ subroutine calc_self_consistent_electric_field
     !if (.not.in%boole_static_ne) call calc_electron_diffusion_coefficients
 
     call initialize_flux_shell_grid
-    if (in%n_source_updates.gt.0) call calc_desired_density_profile   !target density only matters for source tuning
+    !target density only matters for source tuning and for the Phi1 mode, which loads the markers at it
+    if ((in%n_source_updates.gt.0) .or. in%boole_phi1_only) call calc_desired_density_profile
     call initialize_particle_source
     call calc_poloidal_flux(verts_sthetaphi)
     call allocate_electric_potential_type
     !Restart files are read before delete_scef_output_files, which would remove them if they lie in the run directory
     if (len_trim(in%restart_source_file).gt.0) call read_restart_particle_source
     if (len_trim(in%restart_phi_file).gt.0) call read_restart_phi
+    if (len_trim(in%restart_phi_3d_file).gt.0) call read_restart_phi_3d
     call give_file_names
     call unlink_files
     call delete_scef_output_files
@@ -172,8 +174,10 @@ subroutine run_scef_iterations(source_step)
         !densities represent what a continuous source would produce at steady state. Uniform scaling
         !(not per-species) is essential: a per-species correction would force n_i = n_e and short-circuit
         !the ambipolar feedback that drives the self-consistent electric field.
+        !Phi1 mode: markers are loaded at the target density and traced for a window, so the window-averaged
+        !density is already the physical one (no steady-state source picture, no correction)
         ep%exit_time_correction = 1.0_dp
-        if (max(ep%mean_exit_time(1), ep%mean_exit_time(2)) > 0.0_dp) then
+        if ((max(ep%mean_exit_time(1), ep%mean_exit_time(2)) > 0.0_dp) .and. (.not.in%boole_phi1_only)) then
             ep%exit_time_correction = in%time_step / max(ep%mean_exit_time(1), ep%mean_exit_time(2))
         endif
         do species = 1,2
