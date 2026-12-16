@@ -158,6 +158,9 @@ subroutine run_scef_iterations(source_step)
                 if (in%boole_collisions) call calc_collision_coefficients_for_all_tetrahedra(species)
                 call parallelised_particle_pushing(species,i,boole_diffusion_coefficient=.false.)
                 call normalise_prism_moments_and_prism_moments_squared(species)
+                !normalised by the full tracing time; the moments only cover the time after moment_skip_time
+                if (in%moment_skip_time(species).gt.0.0_dp) output%prism_moments(:,:,species) = &
+                    output%prism_moments(:,:,species)*start%t(species)/(start%t(species) - in%moment_skip_time(species))
                 ep%mean_exit_time(species) = sum(exit_data%t_confined(:, species))/in%num_particles
                 !markers stopped at the tracing time limit (still confined): their density is cut off there
                 n_at_limit = count(exit_data%t_confined(:, species).ge.(1.0_dp - 1.0d-10)*start%t(species))

@@ -265,7 +265,7 @@ subroutine orbit_timestep_gorilla_self_consistent_ef(x,vpar,vperp,t,particle_sta
     integer, intent(inout)                       :: ind_tetr,iface
     real(dp), dimension(3)                       :: z_save, x_save, z_save_at_x_save
     real(dp)                                     :: t_pass,perpinv, vpar_save, vperp_save
-    logical                                      :: boole_t_finished, boole_lost_inside, mirror_condition
+    logical                                      :: boole_t_finished, boole_lost_inside, mirror_condition, boole_count_moments
     integer                                      :: ind_tetr_save,iper_phi,k,i,ns_marker
     type(optional_quantities_type)               :: optional_quantities
     real(dp)                                     :: tau, v, t_pusher, v_save, vpar_init, vperp_init, critical_distance
@@ -386,10 +386,17 @@ subroutine orbit_timestep_gorilla_self_consistent_ef(x,vpar,vperp,t,particle_sta
         if (allocated(shell_time_local)) call record_shell_time(ind_tetr_save, t%confined + t%step - t%remain - 0.5_dp*t_pass, &
                                             start%t(species), real(weights%w(n,species),dp)*t_pass, n)
 
-        call update_local_tetr_moments(local_tetr_moments,ind_tetr_save,n,optional_quantities,species)
-        if (present(marker_shell) .and. allocated(g%shell_of_prism)) then
-            ns_marker = g%shell_of_prism((ind_tetr_save-1)/3+1)
-            marker_shell(ns_marker) = marker_shell(ns_marker) + real(weights%w(n,species))*optional_quantities%t_hamiltonian
+        !Leave the build-up phase at the start of the window out of the moments (moment_skip_time, midpoint of the
+        !push as in record_shell_time); run_scef_iterations rescales the normalisation to the remaining window
+        boole_count_moments = .true.
+        if ((in%moment_skip_time(species).gt.0.0_dp).and.(.not.boole_diffusion_coefficient)) boole_count_moments = &
+            (t%confined + t%step - t%remain - 0.5_dp*t_pass).ge.in%moment_skip_time(species)
+        if (boole_count_moments) then
+            call update_local_tetr_moments(local_tetr_moments,ind_tetr_save,n,optional_quantities,species)
+            if (present(marker_shell) .and. allocated(g%shell_of_prism)) then
+                ns_marker = g%shell_of_prism((ind_tetr_save-1)/3+1)
+                marker_shell(ns_marker) = marker_shell(ns_marker) + real(weights%w(n,species))*optional_quantities%t_hamiltonian
+            endif
         endif
         if((grid_kind.eq.2).or.(grid_kind.eq.3)) call compute_radial_fluxes(ind_tetr_save,ind_tetr,x)
 

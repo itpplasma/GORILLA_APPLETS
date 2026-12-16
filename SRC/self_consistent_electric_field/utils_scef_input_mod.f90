@@ -14,6 +14,7 @@ subroutine read_self_consistent_electric_field_inp_into_type
                 diffusion_tau_collisions, edge_buffer_width, noise_tolerance_factor, potential_relaxation_factor
     character(len=256) :: restart_phi_file, restart_source_file, restart_phi_3d_file
     logical :: boole_phi1_only
+    real(dp), dimension(2) :: moment_skip_time
     logical :: boole_adaptive_relaxation, boole_measured_drift
     real(dp) :: thermodiffusion_coefficient, ion_tracing_time_limit, diffusion_sigma_A_target, diffusion_max_spread_cells
     character(len=256) :: thermodiffusion_table_file
@@ -43,7 +44,7 @@ subroutine read_self_consistent_electric_field_inp_into_type
     & boole_adaptive_relaxation, restart_phi_file, restart_source_file, thermodiffusion_coefficient, &
     & ion_tracing_time_limit, diffusion_sigma_A_target, diffusion_max_spread_cells, thermodiffusion_table_file, &
     & boole_measured_drift, flux_n_time_bins, diffusion_ns_min, diffusion_ns_max, diffusion_fill_file, &
-    & boole_phi1_only, restart_phi_3d_file
+    & boole_phi1_only, restart_phi_3d_file, moment_skip_time
 
     quasineutrality_tol = 0.0_dp   !optional in the .inp: no early exit unless set
     i_collision_mode = 1           !optional: full collision operator
@@ -69,6 +70,7 @@ subroutine read_self_consistent_electric_field_inp_into_type
     diffusion_fill_file = ''
     boole_phi1_only = .false.             !optional: update the full 3D potential
     restart_phi_3d_file = ''              !optional: no 3D restart potential
+    moment_skip_time = 0.0_dp             !optional: moments over the whole tracing window
     open(newunit = s_inp_unit, file='self_consistent_ef.inp', status='unknown')
     read(s_inp_unit,nml=self_consistent_ef_nml)
     close(s_inp_unit)
@@ -133,6 +135,7 @@ subroutine read_self_consistent_electric_field_inp_into_type
     in%diffusion_fill_file = diffusion_fill_file
     in%boole_phi1_only = boole_phi1_only
     in%restart_phi_3d_file = restart_phi_3d_file
+    in%moment_skip_time = moment_skip_time
     if (in%diffusion_ns_min.gt.0) then
         if ((in%diffusion_ns_min.lt.2).or.(in%diffusion_ns_max.lt.in%diffusion_ns_min).or. &
             (len_trim(in%diffusion_fill_file).eq.0).or.(in%diffusion_scan_s0.gt.0.0_dp)) then
@@ -277,6 +280,18 @@ subroutine print_errors_for_bad_inputs
                  &(markers are loaded at the target density).'
         print*, 'Program terminated'
         stop
+    endif
+
+    if (any(in%moment_skip_time.ne.0.0_dp)) then
+        if ((.not.in%boole_phi1_only) .or. (.not.all(in%boole_honest_tracing(1:2))) .or. in%boole_squared_moments .or. &
+            any(in%moment_skip_time.lt.0.0_dp) .or. &
+            (in%moment_skip_time(1).ge.merge(in%ion_tracing_time_limit, in%time_step, in%ion_tracing_time_limit.gt.0.0_dp)) .or. &
+            (in%moment_skip_time(2).ge.in%time_step)) then
+            print*, 'Error: moment_skip_time needs boole_phi1_only = .true., honest tracing of both species, no squared moments and &
+                     &0 <= moment_skip_time < tracing time of the species.'
+            print*, 'Program terminated'
+            stop
+        endif
     endif
 
 end subroutine print_errors_for_bad_inputs
