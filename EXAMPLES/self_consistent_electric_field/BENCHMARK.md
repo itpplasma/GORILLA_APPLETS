@@ -59,8 +59,9 @@ particle source.
     and traced with the full collision operator.
   - Each surface is traced for `diffusion_tau_collisions` local collision times
     tau_e (NRL formulary, at the target n and T_e).
-  - Fitting <Δs> and <Δs²> over time gives the drift A and the diffusion coefficient B.
-  - The random walk uses a quadratic fit of ln B(s) and the drift B·qE_r/T + dB/ds.
+  - Fitting <Δs> and <Δs²> over time gives the drift V and the diffusion coefficient D.
+  - (V and D were called A and B before 2026-12-22; old `A_and_B_species<k>.dat` files are still read.)
+  - The random walk uses a quadratic fit of ln D(s) and the drift D·qE_r/T + dD/ds.
   - The calibration is done without electric field.
 - **Markers.** Energies are drawn from a Maxwellian at `energy_eV` and then rescaled to
   the local target temperature of each species. The marker weights use the same local
@@ -111,8 +112,8 @@ The grid is 30×30×30, uniform in s, with `sfc_s_min = 1e-4`. On one VSC-5 zen3
 4. Run `./gorilla_applets_main.x`.
 
 The outputs `phi_elec_1d_<source>_<update>.dat`, `one_d_densities*_*.dat`,
-`particle_source_<k>.dat` and `A_and_B_species2.dat` are written per iteration.
-`A_and_B_species2.dat` holds the calibrated A and B per flux surface. A later run can
+`particle_source_<k>.dat` and `V_and_D_species2.dat` are written per iteration.
+`V_and_D_species2.dat` holds the calibrated V and D per flux surface. A later run can
 reuse it with `boole_recompute_D(2) = .false.`, but only with the same profiles and
 the same grid.
 
@@ -123,8 +124,8 @@ the same grid.
   field, the electron walkers stay about 300 s on average and the ions about 1 s, so
   the first update starts with a large electron excess (quasineutrality mismatch 0.83).
   The potential iterations have to build up the (negative) E_r that confines the ions.
-- Calibrated B falls by about a factor of 60 from the core to the edge. The quadratic
-  fit of ln B is within ±20–30% of the values at 500 electrons per surface, apart from
+- Calibrated D falls by about a factor of 60 from the core to the edge. The quadratic
+  fit of ln D is within ±20–30% of the values at 500 electrons per surface, apart from
   a few single-surface outliers. It is about 20–30% too high for r/a < 0.3.
 - D is calibrated without E_r. Once the field has converged, it should be calibrated
   once more with the field: a finite E_r can reduce electron transport considerably.
@@ -137,9 +138,9 @@ the same grid.
 
 ## Fixes made on this branch along the way
 
-- **B fit.** The random walk used a quadratic fit of B itself, which turned negative
+- **D fit.** The random walk used a quadratic fit of D itself, which turned negative
   towards the edge. Walkers there got NaN positions and never left the domain. The fit
-  is now of ln B.
+  is now of ln D.
 - **Debug output.** When the pusher loses a particle it should not lose, it writes a
   debug dump. After a bad potential update, these dumps filled 33 GB in one run. Only
   the first 1000 are now written.
@@ -149,9 +150,9 @@ the same grid.
   SCEF pusher no longer writes the end state into `start` at all (it never continues
   markers; with `boole_static_ne` the ions would otherwise have restarted from their exit
   positions in the later potential updates of a source step).
-- **Random walk at the axis.** B was blended towards a finite tabulated value while the
-  drift B/s assumed B ∝ s, which emptied the core. B now goes linearly to zero below
-  s = 0.1 with the consistent drift dB/ds, and the E_r drift uses the same fitted B.
+- **Random walk at the axis.** D was blended towards a finite tabulated value while the
+  drift D/s assumed D ∝ s, which emptied the core. D now goes linearly to zero below
+  s = 0.1 with the consistent drift dD/ds, and the E_r drift uses the same fitted D.
   The walk now agrees with the steady-state Fokker–Planck solution of the walker
   (`rw_reference.py`, not in the repository) to about 1% rms inside the buffer, with and
   without electric field.

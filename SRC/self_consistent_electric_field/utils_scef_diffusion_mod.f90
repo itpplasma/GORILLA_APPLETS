@@ -14,10 +14,10 @@ module utils_scef_diffusion_mod
 contains
 
 subroutine calc_diffusion_coefficients(species)
-    !Calibration run: pushes test particles of the given species and fits A, B
-    !on every flux layer. Writes A_and_B_<species>.dat for later reuse.
+    !Calibration run: pushes test particles of the given species and fits V, D
+    !on every flux layer. Writes V_and_D_<species>.dat for later reuse.
     !With in%diffusion_scan_s0 > 0 only the flux layer closest to it is calibrated
-    !and the result goes to A_and_B_scan_species<species>.dat instead.
+    !and the result goes to V_and_D_scan_species<species>.dat instead.
 
     use gorilla_applets_types_mod, only: in, dc, start, s, g, exit_data
     use tetra_grid_settings_mod, only: grid_size
@@ -37,14 +37,14 @@ subroutine calc_diffusion_coefficients(species)
     integer, intent(in) :: species
 
     integer :: ns, i, n_particles, file_id, n_ignored, ns_first, ns_last
-    real(dp) :: extrapolation_factor, A, B, offset, tau_calibration, v0, v_max, weights_before_redistribution
+    real(dp) :: extrapolation_factor, V, D, offset, tau_calibration, v0, v_max, weights_before_redistribution
     real(dp) :: standard_deviation, dummy
     integer :: pass, quality_unit, series_unit, i0, mid, n_lost, iq
-    real(dp) :: sigma_A_target, s_cal
+    real(dp) :: sigma_V_target, s_cal
     integer :: n_base, n_alloc, n_new
     integer :: k_wall
-    real(dp) :: cell_size, tau_new, tau_cap, mean_x, std_x, skewness, kurtosis, A_end, sigma_A_end, B_end, sigma_B_end, &
-                offset_A, A_half1, A_half2, rms_residual, n_coll
+    real(dp) :: cell_size, tau_new, tau_cap, mean_x, std_x, skewness, kurtosis, V_end, sigma_V_end, D_end, sigma_D_end, &
+                offset_V, V_half1, V_half2, rms_residual, n_coll
     real(dp), dimension(5) :: q
     real(dp), dimension(5), parameter :: q_levels = (/0.01_dp, 0.05_dp, 0.5_dp, 0.95_dp, 0.99_dp/)
     real(dp), dimension(:), allocatable :: x_end, z_sorted
@@ -73,10 +73,10 @@ subroutine calc_diffusion_coefficients(species)
     call random_number(dummy)
 
     if (.not.allocated(rand_matrix)) allocate(rand_matrix(5,s%n_particles,1))
-    if (.not.allocated(dc%A)) allocate(dc%A(grid_size(1)+1, 2)) !diffusion coefficients on every flux layer including boundaries, per species
-    if (.not.allocated(dc%B)) allocate(dc%B(grid_size(1)+1, 2))
-    if (.not.allocated(dc%grad_A)) allocate(dc%grad_A(grid_size(1), 2))
-    if (.not.allocated(dc%grad_B)) allocate(dc%grad_B(grid_size(1), 2))
+    if (.not.allocated(dc%V)) allocate(dc%V(grid_size(1)+1, 2)) !diffusion coefficients on every flux layer including boundaries, per species
+    if (.not.allocated(dc%D)) allocate(dc%D(grid_size(1)+1, 2))
+    if (.not.allocated(dc%grad_V)) allocate(dc%grad_V(grid_size(1), 2))
+    if (.not.allocated(dc%grad_D)) allocate(dc%grad_D(grid_size(1), 2))
     s%k = 1000
     s%j = 100
     if (.not.allocated(s%delta_s)) allocate(s%delta_s(s%k))
@@ -109,7 +109,7 @@ subroutine calc_diffusion_coefficients(species)
 
     ns_first = 2
     ns_last = grid_size(1)
-    !With the ghost layer the walk uses A and B only inside the wall, and the smoothing of the measured drift reaches
+    !With the ghost layer the walk uses V and D only inside the wall, and the smoothing of the measured drift reaches
     !about two smoothing widths beyond it: surfaces further out are not calibrated (constant continuation, biased)
     if (in%rw_ghost_layer_width.gt.0.0_dp) then
         k_wall = minloc(abs(g%s_vertices - (1.0_dp - in%rw_ghost_layer_width)**2), 1)
@@ -126,10 +126,10 @@ subroutine calc_diffusion_coefficients(species)
     !the drift from the end positions with its statistical error, and the fit of <ds>(t)
     write(species_str, '(I0)') species
     open(newunit=quality_unit, file='calibration_quality_species'//trim(species_str)//'.dat', status='replace')
-    write(quality_unit,'(a)') '# ns s0 tau[s] tau/local_collision_time N lost_fraction mean_ds std_ds sqrt(2*B_fit*tau) '// &
-        'std_ds/cell_width skewness excess_kurtosis q01 q05 q50 q95 q99 (quantiles of (ds-mean)/std) A_fit A_end sigma_A_end '// &
-        'A_fit_first_half A_fit_second_half rms_residual_of_<ds>(t)_fit B_fit B_end sigma_B_end n_passes '// &
-        'fraction_mirrored_at_axis fraction_lost_at_edge (bias of A, B if either exceeds calibration_bias_tolerance)'
+    write(quality_unit,'(a)') '# ns s0 tau[s] tau/local_collision_time N lost_fraction mean_ds std_ds sqrt(2*D_fit*tau) '// &
+        'std_ds/cell_width skewness excess_kurtosis q01 q05 q50 q95 q99 (quantiles of (ds-mean)/std) V_fit V_end sigma_V_end '// &
+        'V_fit_first_half V_fit_second_half rms_residual_of_<ds>(t)_fit D_fit D_end sigma_D_end n_passes '// &
+        'fraction_mirrored_at_axis fraction_lost_at_edge (bias of V, D if either exceeds calibration_bias_tolerance)'
     close(quality_unit)
 
     do ns = ns_first,ns_last
@@ -145,8 +145,8 @@ subroutine calc_diffusion_coefficients(species)
         if (in%diffusion_tau_collisions.gt.0.0_dp) start%t(species) = in%diffusion_tau_collisions*local_collision_time(s%s0, species)
         s%n_particles = n_base
 
-    !Pass 2 only if the drift's statistical error exceeds in%diffusion_sigma_A_target: it scales like tau^(-1/2), so
-    !tau is raised by (sigma_A/target)^2, capped so that the cloud stays within diffusion_max_spread_cells cell widths
+    !Pass 2 only if the drift's statistical error exceeds in%diffusion_sigma_V_target: it scales like tau^(-1/2), so
+    !tau is raised by (sigma_V/target)^2, capped so that the cloud stays within diffusion_max_spread_cells cell widths
     do pass = 1,2
         s%time = [(start%t(species)/s%k*i,i = 1,s%k)]
         print*, 'calibration tracing time = ', start%t(species), ' s'
@@ -189,45 +189,45 @@ subroutine calc_diffusion_coefficients(species)
         i = ceiling(dble(s%k)*0.2_dp)
 
 
-        call llsq ( int(s%k - i + 1, kind=8), s%time(i:s%k), s%delta_s(i:s%k), A, offset)
-        offset_A = offset
+        call llsq ( int(s%k - i + 1, kind=8), s%time(i:s%k), s%delta_s(i:s%k), V, offset)
+        offset_V = offset
 
-        data_for_diffusion_coefficient = s%delta_s_squared-2*A*s%time*s%delta_s+A**2*s%time**2
-        call llsq ( int(s%k - i + 1, kind=8), s%time(i:s%k), data_for_diffusion_coefficient, B, offset)
-        B = B/2
+        data_for_diffusion_coefficient = s%delta_s_squared-2*V*s%time*s%delta_s+V**2*s%time**2
+        call llsq ( int(s%k - i + 1, kind=8), s%time(i:s%k), data_for_diffusion_coefficient, D, offset)
+        D = D/2
 
         x_end = exit_data%x(1,1:s%n_particles,species)
         mean_x = sum(x_end)/s%n_particles
         std_x = sqrt(sum((x_end-mean_x)**2)/(s%n_particles-1))
-        sigma_A_end = std_x/sqrt(dble(s%n_particles))/start%t(species)
+        sigma_V_end = std_x/sqrt(dble(s%n_particles))/start%t(species)
 
-        !Target of sigma_A: fixed (diffusion_sigma_A_target) or per surface (diffusion_sigma_dphi_target): the walk's
-        !zero-flux density shape has n'/n = (A - dB/ds)/B per unit s, so sigma_A/B * ds/d(r/a) * T_e/e is the
+        !Target of sigma_V: fixed (diffusion_sigma_V_target) or per surface (diffusion_sigma_dphi_target): the walk's
+        !zero-flux density shape has n'/n = (V - dD/ds)/D per unit s, so sigma_V/D * ds/d(r/a) * T_e/e is the
         !equivalent error of dPhi/d(r/a); the same target everywhere gives the same E_r-equivalent noise
-        sigma_A_target = in%diffusion_sigma_A_target
+        sigma_V_target = in%diffusion_sigma_V_target
         if (in%diffusion_sigma_dphi_target.gt.0.0_dp) then
-            sigma_A_target = -1.0_dp
-            if (B.gt.0.0_dp) sigma_A_target = in%diffusion_sigma_dphi_target*B &
+            sigma_V_target = -1.0_dp
+            if (D.gt.0.0_dp) sigma_V_target = in%diffusion_sigma_dphi_target*D &
                 /(target_temperature(rad_from_s(s%s0), species)*2.0_dp*rad_from_s(s%s0))
         endif
-        if ((pass.eq.2).or.(sigma_A_target.le.0.0_dp)) exit
-        if (sigma_A_end.le.sigma_A_target) exit
-        tau_new = start%t(species)*(sigma_A_end/sigma_A_target)**2
+        if ((pass.eq.2).or.(sigma_V_target.le.0.0_dp)) exit
+        if (sigma_V_end.le.sigma_V_target) exit
+        tau_new = start%t(species)*(sigma_V_end/sigma_V_target)**2
         n_new = s%n_particles
         if ((in%diffusion_max_spread_cells.gt.0.0_dp).and.(std_x.gt.0.0_dp)) then
             tau_cap = start%t(species)*(in%diffusion_max_spread_cells*cell_size/std_x)**2
             if (tau_new.gt.tau_cap) then
-                !sigma_A^2 ~ 1/(N tau): the rest of the factor from more test particles, up to n_alloc
+                !sigma_V^2 ~ 1/(N tau): the rest of the factor from more test particles, up to n_alloc
                 n_new = min(n_alloc, max(s%n_particles, ceiling(s%n_particles*tau_new/max(tau_cap, start%t(species)))))
                 if (dble(n_new)*max(tau_cap, start%t(species)).lt.0.99_dp*dble(s%n_particles)*tau_new) &
-                    print*, 'calibration: sigma_A target not reachable within ', in%diffusion_max_spread_cells, &
+                    print*, 'calibration: sigma_V target not reachable within ', in%diffusion_max_spread_cells, &
                             ' cell widths of spread and ', n_alloc, ' test particles'
                 tau_new = tau_cap
             endif
         endif
         if ((tau_new.le.1.01_dp*start%t(species)) .and. (n_new.eq.s%n_particles)) exit
         tau_new = max(tau_new, start%t(species))
-        print*, 'calibration: sigma_A = ', sigma_A_end, ' > target ', sigma_A_target, ', recalibrating with ', n_new, &
+        print*, 'calibration: sigma_V = ', sigma_V_end, ' > target ', sigma_V_target, ', recalibrating with ', n_new, &
                 ' test particles'
         start%t(species) = tau_new
         s%n_particles = n_new
@@ -243,18 +243,18 @@ subroutine calc_diffusion_coefficients(species)
         !     endif
         ! enddo
 
-        ! A = sum(exit_data%x(1,:,species)-s%s0)/(s%n_particles*start%t(species))
-        ! data_for_diffusion_coefficient = abs(exit_data%x(1,:,species)-(s%s0+A*start%t(species)))
+        ! V = sum(exit_data%x(1,:,species)-s%s0)/(s%n_particles*start%t(species))
+        ! data_for_diffusion_coefficient = abs(exit_data%x(1,:,species)-(s%s0+V*start%t(species)))
         ! call quicksort(data_for_diffusion_coefficient, 1, s%n_particles)
         ! standard_deviation = data_for_diffusion_coefficient(int(s%n_particles*0.682689_dp))
-        ! B = standard_deviation**2/(2*start%t(species))
+        ! D = standard_deviation**2/(2*start%t(species))
 
 
-        dc%A(ns, species) = A
-        dc%B(ns, species) = B
+        dc%V(ns, species) = V
+        dc%D(ns, species) = D
 
-        print*, 'A = ', A
-        print*, 'B = ', B
+        print*, 'V = ', V
+        print*, 'D = ', D
     write(ns_str, '(I0)') ns
     write(species_str, '(I0)') species
 
@@ -272,20 +272,20 @@ subroutine calc_diffusion_coefficients(species)
     if (dc%frac_axis(ns, species)+dc%frac_edge(ns, species).gt.in%calibration_bias_tolerance) &
         print*, 'calibration of surface ', ns, ' biased: fraction mirrored at the axis ', dc%frac_axis(ns, species), &
                 ', lost at the edge ', dc%frac_edge(ns, species)
-    A_end = (mean_x - s%s0)/start%t(species)
-    B_end = sum((x_end-mean_x)**2)/s%n_particles/(2.0_dp*start%t(species))
-    sigma_B_end = B_end*sqrt(sum(((x_end-mean_x)**2 - 2.0_dp*B_end*start%t(species))**2)/(s%n_particles-1)) &
-                  /(2.0_dp*B_end*start%t(species))/sqrt(dble(s%n_particles))
+    V_end = (mean_x - s%s0)/start%t(species)
+    D_end = sum((x_end-mean_x)**2)/s%n_particles/(2.0_dp*start%t(species))
+    sigma_D_end = D_end*sqrt(sum(((x_end-mean_x)**2 - 2.0_dp*D_end*start%t(species))**2)/(s%n_particles-1)) &
+                  /(2.0_dp*D_end*start%t(species))/sqrt(dble(s%n_particles))
     i0 = ceiling(dble(s%k)*0.2_dp)
     mid = (i0 + s%k)/2
-    rms_residual = sqrt(sum((s%delta_s(i0:s%k) - (A*s%time(i0:s%k) + offset_A))**2)/(s%k - i0 + 1))
-    call llsq ( int(mid - i0 + 1, kind=8), s%time(i0:mid), s%delta_s(i0:mid), A_half1, offset)
-    call llsq ( int(s%k - mid, kind=8), s%time(mid+1:s%k), s%delta_s(mid+1:s%k), A_half2, offset)
+    rms_residual = sqrt(sum((s%delta_s(i0:s%k) - (V*s%time(i0:s%k) + offset_V))**2)/(s%k - i0 + 1))
+    call llsq ( int(mid - i0 + 1, kind=8), s%time(i0:mid), s%delta_s(i0:mid), V_half1, offset)
+    call llsq ( int(s%k - mid, kind=8), s%time(mid+1:s%k), s%delta_s(mid+1:s%k), V_half2, offset)
     n_coll = start%t(species)/local_collision_time(s%s0, species)
     open(newunit=quality_unit, file='calibration_quality_species'//trim(species_str)//'.dat', position='append')
         write(quality_unit,'(i4,25es14.5,i3,2es14.5)') ns, s%s0, start%t(species), n_coll, dble(s%n_particles), &
-            dble(n_lost)/s%n_particles, mean_x - s%s0, std_x, sqrt(2.0_dp*max(B,0.0_dp)*start%t(species)), std_x/cell_size, &
-            skewness, kurtosis, q, A, A_end, sigma_A_end, A_half1, A_half2, rms_residual, B, B_end, sigma_B_end, pass, &
+            dble(n_lost)/s%n_particles, mean_x - s%s0, std_x, sqrt(2.0_dp*max(D,0.0_dp)*start%t(species)), std_x/cell_size, &
+            skewness, kurtosis, q, V, V_end, sigma_V_end, V_half1, V_half2, rms_residual, D, D_end, sigma_D_end, pass, &
             dc%frac_axis(ns, species), dc%frac_edge(ns, species)
     close(quality_unit)
 
@@ -328,9 +328,9 @@ subroutine calc_diffusion_coefficients(species)
 
     if (in%diffusion_scan_s0.gt.0.0_dp) then
         write(species_str, '(I0)') species
-        filename = 'A_and_B_scan_species' // trim(species_str) // '.dat'
+        filename = 'V_and_D_scan_species' // trim(species_str) // '.dat'
         open(newunit=file_id,file = filename)
-            write(file_id,*) s%s0, dc%A(ns_first, species), dc%B(ns_first, species)
+            write(file_id,*) s%s0, dc%V(ns_first, species), dc%D(ns_first, species)
         close(file_id)
         return
     endif
@@ -338,35 +338,35 @@ subroutine calc_diffusion_coefficients(species)
     !Surfaces beyond ns_last (ghost layer): not calibrated, constant continuation, frac_edge stays 1 (biased), so the
     !smoothing of the measured drift ignores them
     if (ns_last.lt.grid_size(1)) then
-        dc%A(ns_last+1:grid_size(1), species) = dc%A(ns_last, species)
-        dc%B(ns_last+1:grid_size(1), species) = dc%B(ns_last, species)
+        dc%V(ns_last+1:grid_size(1), species) = dc%V(ns_last, species)
+        dc%D(ns_last+1:grid_size(1), species) = dc%D(ns_last, species)
         print*, 'calibration: surfaces ', ns_last+1, ' to ', grid_size(1), &
                 ' not calibrated (beyond the ghost-layer wall + 2 smoothing widths)'
     endif
 
     !Extrapolate values to the boundaries
     extrapolation_factor = (g%s_vertices(2)-g%s_vertices(1))/(g%s_vertices(3)-g%s_vertices(2))
-    dc%A(1, species) =     dc%A(2, species) + (dc%A(2, species)-dc%A(3, species))*extrapolation_factor
-    dc%B(1, species) = max(dc%B(2, species) + (dc%B(2, species)-dc%B(3, species))*extrapolation_factor, 0.0_dp)
+    dc%V(1, species) =     dc%V(2, species) + (dc%V(2, species)-dc%V(3, species))*extrapolation_factor
+    dc%D(1, species) = max(dc%D(2, species) + (dc%D(2, species)-dc%D(3, species))*extrapolation_factor, 0.0_dp)
     extrapolation_factor = (g%s_vertices(grid_size(1)+1)-g%s_vertices(grid_size(1)))/ &
                            (g%s_vertices(grid_size(1))-g%s_vertices(grid_size(1)-1))
-    dc%A(grid_size(1)+1, species) =     dc%A(grid_size(1), species) &
-                                      + (dc%A(grid_size(1), species)-dc%A(grid_size(1)-1, species))*extrapolation_factor
-    dc%B(grid_size(1)+1, species) = max(dc%B(grid_size(1), species) &
-                                      + (dc%B(grid_size(1), species)-dc%B(grid_size(1)-1, species))*extrapolation_factor, 0.0_dp)
+    dc%V(grid_size(1)+1, species) =     dc%V(grid_size(1), species) &
+                                      + (dc%V(grid_size(1), species)-dc%V(grid_size(1)-1, species))*extrapolation_factor
+    dc%D(grid_size(1)+1, species) = max(dc%D(grid_size(1), species) &
+                                      + (dc%D(grid_size(1), species)-dc%D(grid_size(1)-1, species))*extrapolation_factor, 0.0_dp)
 
     !Calculate gradients
     do ns = 1,grid_size(1)
-        dc%grad_A(ns, species) = (dc%A(ns+1, species)-dc%A(ns, species))/(g%s_vertices(ns+1)-g%s_vertices(ns))
-        dc%grad_B(ns, species) = (dc%B(ns+1, species)-dc%B(ns, species))/(g%s_vertices(ns+1)-g%s_vertices(ns))
+        dc%grad_V(ns, species) = (dc%V(ns+1, species)-dc%V(ns, species))/(g%s_vertices(ns+1)-g%s_vertices(ns))
+        dc%grad_D(ns, species) = (dc%D(ns+1, species)-dc%D(ns, species))/(g%s_vertices(ns+1)-g%s_vertices(ns))
     enddo
 
     write(species_str, '(I0)') species
-    filename = 'A_and_B_species' // trim(species_str) // '.dat'
+    filename = 'V_and_D_species' // trim(species_str) // '.dat'
     open(newunit=file_id,file = filename)
     do i = 1,grid_size(1)+1
         !3rd: field -dPhi/ds [statV] of the calibration; 4th, 5th: fractions of test particles mirrored at the axis / lost at the edge
-        write(file_id,*) dc%A(i, species), dc%B(i, species), vertex_electric_field(i), &
+        write(file_id,*) dc%V(i, species), dc%D(i, species), vertex_electric_field(i), &
                          dc%frac_axis(i, species), dc%frac_edge(i, species)
     enddo
     close(file_id)
@@ -403,7 +403,7 @@ end function local_collision_time
 
 subroutine calc_density_via_random_walk(species)
     !Random-walk substitute for direct pushing of `species`. The field-free cached
-    !A_and_B_<species>.dat is read in once per species; the convection coefficient is
+    !V_and_D_<species>.dat is read in once per species; the convection coefficient is
     !then always derived from the current electric field (which reproduces the cached
     !one for E = 0), so the potential carries over between source steps.
 
@@ -420,8 +420,8 @@ subroutine calc_density_via_random_walk(species)
 
     integer, intent(in) :: species
 
-    real(dp) :: delta_x, delta_t, xi, A, B, cell_size
-    real(dp) :: s_wall, A_w, B_w, cell_w, dt_w, L_w, pos, ghost_time, vprime_w, inflow_per_nb
+    real(dp) :: delta_x, delta_t, xi, V, D, cell_size
+    real(dp) :: s_wall, V_w, D_w, cell_w, dt_w, L_w, pos, ghost_time, vprime_w, inflow_per_nb
     real(dp), dimension(:), allocatable :: ghost_density, dt_cell, dt_env, s_centre
     real(dp) :: lambda_dt
     integer :: k_wall, n_tries
@@ -478,19 +478,19 @@ subroutine calc_density_via_random_walk(species)
 
     ! call RANDOM_NUMBER(position)
     ! call generate_distribution_one_minus_x2(position)
-    ! allocate(dc%A(grid_size(1)+1)) !diffusion coefficients will be computed on every flux layer (including inner and outer boundaries)
-    ! allocate(dc%B(grid_size(1)+1)) !diffusion coefficients will be computed on every flux layer (including inner and outer boundaries)
-    ! allocate(dc%grad_A(grid_size(1)))
-    ! allocate(dc%grad_B(grid_size(1)))
+    ! allocate(dc%V(grid_size(1)+1)) !diffusion coefficients will be computed on every flux layer (including inner and outer boundaries)
+    ! allocate(dc%D(grid_size(1)+1)) !diffusion coefficients will be computed on every flux layer (including inner and outer boundaries)
+    ! allocate(dc%grad_V(grid_size(1)))
+    ! allocate(dc%grad_D(grid_size(1)))
     ! allocate(g%s_vertices(grid_size(1)+1))
     ! g%s_vertices = verts_sthetaphi(1, [(grid_size(3)*(ns-1)+1,ns=1,grid_size(1)+1)])
-    ! dc%A = 0.0_dp
-    ! dc%B = 0.1_dp
-    ! dc%grad_A = 0.0_dp
-    ! dc%grad_B = 0.0_dp
+    ! dc%V = 0.0_dp
+    ! dc%D = 0.1_dp
+    ! dc%grad_V = 0.0_dp
+    ! dc%grad_D = 0.0_dp
 
 
-    !With boole_measured_drift the walk uses the tabulated (measured) A and B, otherwise the fit of ln B
+    !With boole_measured_drift the walk uses the tabulated (measured) V and D, otherwise the fit of ln D
     boole_use_fit_function = .not.in%boole_measured_drift
     if (.not.dc%boole_cached_data_loaded(species)) then
         call get_diffusion_coefficient_data(species, boole_use_fit_function)
@@ -501,21 +501,21 @@ subroutine calc_density_via_random_walk(species)
     t%step = in%time_step
     num_steps_min = 1000
 
-    !Step-size envelope. The natural step of a cell, cell^2/(4(|A|+B)), can jump by an order of magnitude from one
-    !cell to the next (axis cell: large geometric drift B_2/s_2). A jump on a scale shorter than the step itself biases
+    !Step-size envelope. The natural step of a cell, cell^2/(4(|V|+D)), can jump by an order of magnitude from one
+    !cell to the next (axis cell: large geometric drift D_2/s_2). A jump on a scale shorter than the step itself biases
     !the time-weighted density next to it (zero-flux validation: +35 % in shell 2, +21 % with dt/4). The step is
     !therefore also limited by dt_env(k) = min_j dt_cell(j)*exp(|s_k - s_j|/lambda_dt), i.e. it grows by at most a
     !factor e over lambda_dt = 3 cells. dt_cell(j) = natural step at both ends of cell j.
     allocate(dt_cell(grid_size(1)), dt_env(grid_size(1)), s_centre(grid_size(1)))
     do ns = 1,grid_size(1)
         s_centre(ns) = 0.5_dp*(g%s_vertices(ns) + g%s_vertices(ns+1))
-        call rw_coefficients(g%s_vertices(ns) + 1.0d-9*(g%s_vertices(ns+1)-g%s_vertices(ns)), k, cell_size, A, B)
-        dt_cell(ns) = cell_size**2/((abs(A)+abs(B))*4)
-        call rw_coefficients(g%s_vertices(ns+1) - 1.0d-9*(g%s_vertices(ns+1)-g%s_vertices(ns)), k, cell_size, A, B)
-        dt_cell(ns) = min(dt_cell(ns), cell_size**2/((abs(A)+abs(B))*4))
+        call rw_coefficients(g%s_vertices(ns) + 1.0d-9*(g%s_vertices(ns+1)-g%s_vertices(ns)), k, cell_size, V, D)
+        dt_cell(ns) = cell_size**2/((abs(V)+abs(D))*4)
+        call rw_coefficients(g%s_vertices(ns+1) - 1.0d-9*(g%s_vertices(ns+1)-g%s_vertices(ns)), k, cell_size, V, D)
+        dt_cell(ns) = min(dt_cell(ns), cell_size**2/((abs(V)+abs(D))*4))
     enddo
     lambda_dt = 3.0_dp*(g%s_vertices(grid_size(1)+1) - g%s_vertices(1))/grid_size(1)
-    !only cells inside the ghost-layer wall (all without ghost layer): beyond it A and B are not used by the walk
+    !only cells inside the ghost-layer wall (all without ghost layer): beyond it V and D are not used by the walk
     k_wall = grid_size(1)+1
     if (in%rw_ghost_layer_width.gt.0.0_dp) then
         k_wall = minloc(abs(g%s_vertices - (1.0_dp - in%rw_ghost_layer_width)**2), 1)
@@ -558,9 +558,9 @@ count_lost_particles = 0
         if (mod(i-1,particle_multiplication).eq.0) marker_shell = 0.0_dp
         do while ((t%confined.lt.t%step).and.(.not.boole_lost))
 
-            call rw_coefficients(position(i), k, cell_size, A, B)
+            call rw_coefficients(position(i), k, cell_size, V, D)
 
-            delta_t = min(t%step/num_steps_min, cell_size**2/((abs(A)+abs(B))*4), dt_env(k), t%step - t%confined) !control maximum possible jump
+            delta_t = min(t%step/num_steps_min, cell_size**2/((abs(V)+abs(D))*4), dt_env(k), t%step - t%confined) !control maximum possible jump
 
             rw_density(k) = rw_density(k) + delta_t*weight(i)
             marker_shell(k) = marker_shell(k) + delta_t*weight(i)
@@ -568,9 +568,9 @@ count_lost_particles = 0
 
             call random_number(xi)
             xi = sqrt(12.0_dp)*(xi-0.5_dp)
-            delta_x = sqrt(2*delta_t*max(B,0.0_dp))*xi + A*delta_t
-            !print*, 'diffusive part over convective part = ', A,B,abs(sqrt(2*delta_t*B)/(A*delta_t)), &
-            !sqrt(2*delta_t*B)*xi/(A*delta_t)
+            delta_x = sqrt(2*delta_t*max(D,0.0_dp))*xi + V*delta_t
+            !print*, 'diffusive part over convective part = ', V,D,abs(sqrt(2*delta_t*D)/(V*delta_t)), &
+            !sqrt(2*delta_t*D)*xi/(V*delta_t)
 
             position(i) = position(i) + delta_x
 
@@ -628,15 +628,15 @@ count_lost_particles = 0
         !n_b*V'*L_w*f. Inflow rate Gamma = n_b*V'*L_w*f/dt_w; each of the N ghost walkers carries Gamma/N particles per
         !second, so the reservoir density of shell k is (Gamma/N)*sum(time in k)/V_k. They walk like the source walkers
         !until they are back in the layer or reach time_step.
-        call rw_coefficients(s_wall - 1.0d-12, k, cell_w, A_w, B_w)
-        boole_ghost_failed = B_w.le.0.0_dp
+        call rw_coefficients(s_wall - 1.0d-12, k, cell_w, V_w, D_w)
+        boole_ghost_failed = D_w.le.0.0_dp
         if (.not.boole_ghost_failed) then
             allocate(ghost_density(grid_size(1)))
             ghost_density = 0.0_dp
             ghost_time = 0.0_dp
             n_tries = 0
-            dt_w = min(t%step/num_steps_min, cell_w**2/((abs(A_w)+abs(B_w))*4), dt_env(k_wall-1))
-            L_w = sqrt(6.0_dp*dt_w*B_w) + abs(A_w)*dt_w
+            dt_w = min(t%step/num_steps_min, cell_w**2/((abs(V_w)+abs(D_w))*4), dt_env(k_wall-1))
+            L_w = sqrt(6.0_dp*dt_w*D_w) + abs(V_w)*dt_w
             ghost_walkers: do i = 1,num_particles
                 do
                     n_tries = n_tries+1
@@ -648,19 +648,19 @@ count_lost_particles = 0
                     pos = s_wall + L_w*xi
                     call random_number(xi)
                     xi = sqrt(12.0_dp)*(xi-0.5_dp)
-                    pos = pos + sqrt(2*dt_w*B_w)*xi + A_w*dt_w
+                    pos = pos + sqrt(2*dt_w*D_w)*xi + V_w*dt_w
                     if (pos.lt.s_wall) exit
                 enddo
                 t%confined = 0.0_dp
                 boole_lost = .false.
                 do while ((t%confined.lt.t%step).and.(.not.boole_lost))
-                    call rw_coefficients(pos, k, cell_size, A, B)
-                    delta_t = min(t%step/num_steps_min, cell_size**2/((abs(A)+abs(B))*4), dt_env(k), t%step - t%confined)
+                    call rw_coefficients(pos, k, cell_size, V, D)
+                    delta_t = min(t%step/num_steps_min, cell_size**2/((abs(V)+abs(D))*4), dt_env(k), t%step - t%confined)
                     ghost_density(k) = ghost_density(k) + delta_t
                     t%confined = t%confined + delta_t
                     call random_number(xi)
                     xi = sqrt(12.0_dp)*(xi-0.5_dp)
-                    pos = pos + sqrt(2*delta_t*max(B,0.0_dp))*xi + A*delta_t
+                    pos = pos + sqrt(2*delta_t*max(D,0.0_dp))*xi + V*delta_t
                     if (pos.lt.sfc_s_min) pos = 2.0_dp*sfc_s_min - pos
                     boole_lost = pos.ge.s_wall
                 enddo
@@ -669,7 +669,7 @@ count_lost_particles = 0
         endif
         if (boole_ghost_failed) then
             print*, 'Warning: ghost layer of species ', species, ': no inflow could be generated at s = ', s_wall, &
-                    ' (B = ', B_w, ', A = ', A_w, '), the reservoir contributes nothing'
+                    ' (D = ', D_w, ', V = ', V_w, '), the reservoir contributes nothing'
         else
             !V'(s_wall) from the real shell volumes on both sides of the wall
             vprime_w = 0.5_dp*(g%s_shell_volumes(k_wall-1)/(g%s_vertices(k_wall)-g%s_vertices(k_wall-1)) + &
@@ -697,47 +697,47 @@ count_lost_particles = 0
 
 contains
 
-    subroutine rw_coefficients(pos, k, cell_size, A, B)
-        !Drift A and diffusion coefficient B of the walk at position pos (shell k, its width cell_size)
+    subroutine rw_coefficients(pos, k, cell_size, V, D)
+        !Drift V and diffusion coefficient D of the walk at position pos (shell k, its width cell_size)
         real(dp), intent(in) :: pos
         integer, intent(out) :: k
-        real(dp), intent(out) :: cell_size, A, B
-        real(dp) :: B_c, s_c, s_lo, s_hi, c_thermo
+        real(dp), intent(out) :: cell_size, V, D
+        real(dp) :: D_c, s_c, s_lo, s_hi, c_thermo
 
         !binsrc finds k such that g%s_vertices(k-1) < pos < g%s_vertices(k)
         call binsrc(g%s_vertices,1,grid_size(1)+1,pos,k)
         k = k-1
         cell_size = g%s_vertices(k+1) - g%s_vertices(k)
-        A = dc%A(k, species) + dc%grad_A(k, species)*(pos-g%s_vertices(k))
-        B = dc%B(k, species) + dc%grad_B(k, species)*(pos-g%s_vertices(k))
+        V = dc%V(k, species) + dc%grad_V(k, species)*(pos-g%s_vertices(k))
+        D = dc%D(k, species) + dc%grad_D(k, species)*(pos-g%s_vertices(k))
 
         if (in%boole_measured_drift.and.(k.eq.1)) then
-            !Axis cell: B -> 0 like s; the Ito drift B_2/s_2 replaces the measured one of the first
+            !Axis cell: D -> 0 like s; the Ito drift D_2/s_2 replaces the measured one of the first
             !calibrated surface (whose cloud reaches the axis), the rest of the drift is taken from it
-            B_c = dc%B(2, species)
-            B = B_c*pos/g%s_vertices(2)
-            A = B_c/g%s_vertices(2) + B*(dc%r_rest(2, species) + dc%qE_T(2, species))
+            D_c = dc%D(2, species)
+            D = D_c*pos/g%s_vertices(2)
+            V = D_c/g%s_vertices(2) + D*(dc%r_rest(2, species) + dc%qE_T(2, species))
         endif
 
         if (boole_use_fit_function) then
-            !B from the fit of ln B; A holds q*E/T here, so the E_r drift uses the same B as the
-            !diffusion. Below s_c, B -> 0 like s (B = (ds/dr)^2 D_r with finite D_r). Since the
-            !volume element is constant in s, the walk needs the Ito drift dB/ds.
+            !D from the fit of ln D; V holds q*E/T here, so the E_r drift uses the same D as the
+            !diffusion. Below s_c, D -> 0 like s (D = (ds/dr)^2 D_r with finite D_r). Since the
+            !volume element is constant in s, the walk needs the Ito drift dD/ds.
             s_c = g%s_vertices(4)
             if (pos.lt.s_c) then
-                B_c = exp(sum(dc%polynomial_coefficients_for_B(:, species)*(/1.0_dp,s_c,s_c**2,0.0_dp/)))
-                B = B_c*pos/s_c
-                A = B*A + B_c/s_c
+                D_c = exp(sum(dc%polynomial_coefficients_for_D(:, species)*(/1.0_dp,s_c,s_c**2,0.0_dp/)))
+                D = D_c*pos/s_c
+                V = D*V + D_c/s_c
             else
-                B = exp(sum(dc%polynomial_coefficients_for_B(:, species) &
+                D = exp(sum(dc%polynomial_coefficients_for_D(:, species) &
                             *(/1.0_dp,pos,pos**2,0.0_dp/)))
-                A = B*A + B*sum(dc%polynomial_coefficients_for_A(:, species) &
-                                *(/1.0_dp,pos,0.0_dp/)) !dB/ds = B * d(ln B)/ds
+                V = D*V + D*sum(dc%polynomial_coefficients_for_V(:, species) &
+                                *(/1.0_dp,pos,0.0_dp/)) !dD/ds = D * d(ln D)/ds
             endif
         endif
 
         !Thermodiffusion: the walkers carry no energy, so the flux driven by the temperature gradient,
-        !-c*B*n*d(ln T)/ds with c = D12/D11 - 3/2, enters as an explicit drift (central difference in s)
+        !-c*D*n*d(ln T)/ds with c = D12/D11 - 3/2, enters as an explicit drift (central difference in s)
         !With thermodiffusion_table_file, c comes from the table at the current field (linear between vertices)
         c_thermo = in%thermodiffusion_coefficient
         if (dc%boole_thermo_table.and.(species.eq.2)) c_thermo = dc%c_thermo(k, species) &
@@ -745,7 +745,7 @@ contains
         if (c_thermo.ne.0.0_dp) then
             s_lo = max(pos - 1.0d-4, 0.0_dp)
             s_hi = min(pos + 1.0d-4, 1.0_dp)
-            A = A - c_thermo*B &
+            V = V - c_thermo*D &
                     *log(target_temperature(rad_from_s(s_hi), species)/target_temperature(rad_from_s(s_lo), species)) &
                     /(s_hi - s_lo)
         endif
@@ -822,20 +822,28 @@ subroutine get_diffusion_coefficient_data(species, boole_use_fit_function)
     character(len=100) :: filename, species_str
     integer :: id, ns, lower_bound, upper_bound, ios, n_v
     real(dp), dimension(:), allocatable :: x,y, qEcal_T
-    logical :: success, boole_field_column
+    logical :: success, boole_field_column, file_exists
     real(dp) :: a0, a1, a2
     character(len=512) :: line
 
 
-    if (.not.allocated(dc%A))                allocate(dc%A(grid_size(1)+1, 2))
-    if (.not.allocated(dc%A_from_first_run)) allocate(dc%A_from_first_run(grid_size(1)+1, 2))
-    if (.not.allocated(dc%B))                allocate(dc%B(grid_size(1)+1, 2))
-    if (.not.allocated(dc%grad_A))           allocate(dc%grad_A(grid_size(1), 2))
-    if (.not.allocated(dc%grad_B))           allocate(dc%grad_B(grid_size(1), 2))
+    if (.not.allocated(dc%V))                allocate(dc%V(grid_size(1)+1, 2))
+    if (.not.allocated(dc%V_from_first_run)) allocate(dc%V_from_first_run(grid_size(1)+1, 2))
+    if (.not.allocated(dc%D))                allocate(dc%D(grid_size(1)+1, 2))
+    if (.not.allocated(dc%grad_V))           allocate(dc%grad_V(grid_size(1), 2))
+    if (.not.allocated(dc%grad_D))           allocate(dc%grad_D(grid_size(1), 2))
 
     write(species_str, '(I0)') species
-    filename = 'A_and_B_species' // trim(species_str) // '.dat'
-    if (.not.allocated(dc%E_cal)) allocate(dc%E_cal(grid_size(1)+1, 2), dc%dB_meas(grid_size(1)+1, 2), &
+    filename = 'V_and_D_species' // trim(species_str) // '.dat'
+    inquire(file=filename, exist=file_exists)
+    if (.not.file_exists) then   !calibrations written before the rename A,B -> V,D (same columns)
+        inquire(file='A_and_B_species' // trim(species_str) // '.dat', exist=file_exists)
+        if (file_exists) then
+            filename = 'A_and_B_species' // trim(species_str) // '.dat'
+            print*, 'reading the calibration from the old file name ', trim(filename)
+        endif
+    endif
+    if (.not.allocated(dc%E_cal)) allocate(dc%E_cal(grid_size(1)+1, 2), dc%dD_meas(grid_size(1)+1, 2), &
                                             dc%r_rest(grid_size(1)+1, 2), dc%qE_T(grid_size(1)+1, 2))
     if (.not.allocated(dc%frac_axis)) allocate(dc%frac_axis(grid_size(1)+1, 2), dc%frac_edge(grid_size(1)+1, 2))
     dc%E_cal(:, species) = 0.0_dp
@@ -843,15 +851,15 @@ subroutine get_diffusion_coefficient_data(species, boole_use_fit_function)
     open(newunit=id,file = filename,action='read')
     do ns = 1,grid_size(1)+1
         read(id,'(a)') line
-        read(line,*,iostat=ios) dc%A(ns, species), dc%B(ns, species), dc%E_cal(ns, species), &
+        read(line,*,iostat=ios) dc%V(ns, species), dc%D(ns, species), dc%E_cal(ns, species), &
                                 dc%frac_axis(ns, species), dc%frac_edge(ns, species)
         if (ios.ne.0) then   !files without the bias columns: bias unknown, taken as none
             dc%frac_axis(ns, species) = 0.0_dp
             dc%frac_edge(ns, species) = 0.0_dp
-            read(line,*,iostat=ios) dc%A(ns, species), dc%B(ns, species), dc%E_cal(ns, species)
+            read(line,*,iostat=ios) dc%V(ns, species), dc%D(ns, species), dc%E_cal(ns, species)
         endif
-        if (ios.ne.0) then   !files of older versions: A and B only
-            read(line,*) dc%A(ns, species), dc%B(ns, species)
+        if (ios.ne.0) then   !files of older versions: V and D only
+            read(line,*) dc%V(ns, species), dc%D(ns, species)
             dc%E_cal(ns, species) = 0.0_dp
             boole_field_column = .false.
         endif
@@ -866,8 +874,8 @@ subroutine get_diffusion_coefficient_data(species, boole_use_fit_function)
     if (in%boole_measured_drift) then
         if ((in%thermodiffusion_coefficient.ne.0.0_dp).or.(len_trim(in%thermodiffusion_table_file).gt.0)) print*, &
             'Warning: boole_measured_drift together with a thermodiffusion model: the measured drift already contains it'
-        !B' of the tabulated B (central differences, one-sided at the ends) and the measured rest of the drift,
-        !r = (A - B')/B - qE_cal/T, which sets the zero-flux shape n'/n = r + qE/T of the walk
+        !D' of the tabulated D (central differences, one-sided at the ends) and the measured rest of the drift,
+        !r = (V - D')/D - qE_cal/T, which sets the zero-flux shape n'/n = r + qE/T of the walk
         n_v = grid_size(1)+1
         allocate(qEcal_T(n_v))
         do ns = 1,n_v
@@ -876,34 +884,34 @@ subroutine get_diffusion_coefficient_data(species, boole_use_fit_function)
         enddo
         do ns = 1,n_v
             if (ns.eq.1) then
-                dc%dB_meas(ns, species) = (dc%B(2, species)-dc%B(1, species))/(g%s_vertices(2)-g%s_vertices(1))
+                dc%dD_meas(ns, species) = (dc%D(2, species)-dc%D(1, species))/(g%s_vertices(2)-g%s_vertices(1))
             elseif (ns.eq.n_v) then
-                dc%dB_meas(ns, species) = (dc%B(n_v, species)-dc%B(n_v-1, species))/(g%s_vertices(n_v)-g%s_vertices(n_v-1))
+                dc%dD_meas(ns, species) = (dc%D(n_v, species)-dc%D(n_v-1, species))/(g%s_vertices(n_v)-g%s_vertices(n_v-1))
             else
-                dc%dB_meas(ns, species) = (dc%B(ns+1, species)-dc%B(ns-1, species))/(g%s_vertices(ns+1)-g%s_vertices(ns-1))
+                dc%dD_meas(ns, species) = (dc%D(ns+1, species)-dc%D(ns-1, species))/(g%s_vertices(ns+1)-g%s_vertices(ns-1))
             endif
-            if (dc%B(ns, species).gt.0.0_dp) then
-                dc%r_rest(ns, species) = (dc%A(ns, species) - dc%dB_meas(ns, species))/dc%B(ns, species) &
+            if (dc%D(ns, species).gt.0.0_dp) then
+                dc%r_rest(ns, species) = (dc%V(ns, species) - dc%dD_meas(ns, species))/dc%D(ns, species) &
                     - qEcal_T(ns)
             else
                 dc%r_rest(ns, species) = 0.0_dp
             endif
         enddo
-        if (dc%B(n_v, species).le.0.0_dp) dc%r_rest(n_v, species) = dc%r_rest(n_v-1, species)
-        print*, 'measured drift: r = (A-dB/ds)/B - qE_cal/T at the vertices: ', dc%r_rest(:, species)
+        if (dc%D(n_v, species).le.0.0_dp) dc%r_rest(n_v, species) = dc%r_rest(n_v-1, species)
+        print*, 'measured drift: r = (V-dD/ds)/D - qE_cal/T at the vertices: ', dc%r_rest(:, species)
         if (in%drift_smoothing_width.gt.0.0_dp) call smooth_measured_drift(species, qEcal_T)
     endif
 
-    dc%A_from_first_run(:, species) = dc%A(:, species)
-    if (boole_use_fit_function) dc%A(:, species) = 0.0_dp
+    dc%V_from_first_run(:, species) = dc%V(:, species)
+    if (boole_use_fit_function) dc%V(:, species) = 0.0_dp
 
     if ((species.eq.2).and.(len_trim(in%thermodiffusion_table_file).gt.0)) call read_thermodiffusion_table()
     if (.not.allocated(dc%c_thermo)) allocate(dc%c_thermo(grid_size(1)+1, 2))
     dc%c_thermo(:, species) = 0.0_dp
 
     do ns = 1,grid_size(1)
-        dc%grad_A(ns, species) = (dc%A(ns+1, species)-dc%A(ns, species))/(g%s_vertices(ns+1)-g%s_vertices(ns))
-        dc%grad_B(ns, species) = (dc%B(ns+1, species)-dc%B(ns, species))/(g%s_vertices(ns+1)-g%s_vertices(ns))
+        dc%grad_V(ns, species) = (dc%V(ns+1, species)-dc%V(ns, species))/(g%s_vertices(ns+1)-g%s_vertices(ns))
+        dc%grad_D(ns, species) = (dc%D(ns+1, species)-dc%D(ns, species))/(g%s_vertices(ns+1)-g%s_vertices(ns))
     enddo
 
 
@@ -911,29 +919,29 @@ subroutine get_diffusion_coefficient_data(species, boole_use_fit_function)
     lower_bound = 2
     upper_bound = grid_size(1) - 4
 
-    !Fit ln B (not B): B varies by orders of magnitude with the temperature profile, and a fit of B
-    !itself can turn negative towards the edge. Surfaces with B <= 0 (noise) are left out.
-    x = pack(g%s_vertices(lower_bound:upper_bound), dc%B(lower_bound:upper_bound, species) > 0.0_dp)
-    y = log(pack(dc%B(lower_bound:upper_bound, species), dc%B(lower_bound:upper_bound, species) > 0.0_dp))
+    !Fit ln D (not D): D varies by orders of magnitude with the temperature profile, and a fit of D
+    !itself can turn negative towards the edge. Surfaces with D <= 0 (noise) are left out.
+    x = pack(g%s_vertices(lower_bound:upper_bound), dc%D(lower_bound:upper_bound, species) > 0.0_dp)
+    y = log(pack(dc%D(lower_bound:upper_bound, species), dc%D(lower_bound:upper_bound, species) > 0.0_dp))
 
-    call quadratic_fit(size(x), x, y, a0, a1, a2, success) ! Least-squares fit of ln B ≈ a2*s^2 + a1*s + a0
+    call quadratic_fit(size(x), x, y, a0, a1, a2, success) ! Least-squares fit of ln D ≈ a2*s^2 + a1*s + a0
 
-    dc%polynomial_coefficients_for_B(:, species) = (/a0,a1,a2,0.0_dp/)   !of ln B
-    dc%polynomial_coefficients_for_A(:, species) = (/a1,2*a2,0.0_dp/)    !of d(ln B)/ds
+    dc%polynomial_coefficients_for_D(:, species) = (/a0,a1,a2,0.0_dp/)   !of ln D
+    dc%polynomial_coefficients_for_V(:, species) = (/a1,2*a2,0.0_dp/)    !of d(ln D)/ds
 
 end subroutine get_diffusion_coefficient_data
 
 subroutine smooth_measured_drift(species, qEcal_T)
 
-    !Smooths the measured A and B directly and only then forms the drift rest r: A, B and dB/ds at every
+    !Smooths the measured V and D directly and only then forms the drift rest r: V, D and dD/ds at every
     !vertex are replaced by a local linear least-squares fit with Gaussian weights of width
-    !in%drift_smoothing_width in s (dB/ds = slope of the fit of B), and r = (A - dB/ds)/B - qE_cal/T is
-    !computed from the smoothed values. Smoothing r itself amplifies the noise of A where B is small (edge
-    !electrons). With this r the walk drift is A_smooth + B_smooth*(qE/T - qE_cal/T), i.e. no division by B
+    !in%drift_smoothing_width in s (dD/ds = slope of the fit of D), and r = (V - dD/ds)/D - qE_cal/T is
+    !computed from the smoothed values. Smoothing r itself amplifies the noise of V where D is small (edge
+    !electrons). With this r the walk drift is V_smooth + D_smooth*(qE/T - qE_cal/T), i.e. no division by D
     !survives. Only unbiased surfaces enter the fit: calibrated (not the extrapolated boundary vertices),
-    !B > 0, and at most in%calibration_bias_tolerance of the test particles mirrored at the axis or lost at
+    !D > 0, and at most in%calibration_bias_tolerance of the test particles mirrored at the axis or lost at
     !the edge. Biased vertices get the value extrapolated from their unbiased neighbours. Where the smoothed
-    !B is not positive, B = 0, r = 0 and dB/ds is set to the smoothed A, so that the drift is still A_smooth.
+    !D is not positive, D = 0, r = 0 and dD/ds is set to the smoothed V, so that the drift is still V_smooth.
 
     use gorilla_applets_types_mod, only: dc, g, in
     use tetra_grid_settings_mod, only: grid_size
@@ -942,13 +950,13 @@ subroutine smooth_measured_drift(species, qEcal_T)
     real(dp), dimension(:), intent(in) :: qEcal_T
     integer :: n_v, ns
     logical, dimension(:), allocatable :: good
-    real(dp), dimension(:), allocatable :: w, d, A_new, B_new, dB_new
+    real(dp), dimension(:), allocatable :: w, dsv, V_new, D_new, dD_new
     real(dp) :: S0, S1, S2, det
 
     n_v = grid_size(1)+1
-    allocate(good(n_v), w(n_v), d(n_v), A_new(n_v), B_new(n_v), dB_new(n_v))
+    allocate(good(n_v), w(n_v), dsv(n_v), V_new(n_v), D_new(n_v), dD_new(n_v))
     good = (dc%frac_axis(:, species) + dc%frac_edge(:, species).le.in%calibration_bias_tolerance) &
-           .and.(dc%B(:, species).gt.0.0_dp)
+           .and.(dc%D(:, species).gt.0.0_dp)
     good(1) = .false.
     good(n_v) = .false.
     if (count(good).lt.3) then
@@ -957,40 +965,40 @@ subroutine smooth_measured_drift(species, qEcal_T)
     endif
 
     do ns = 1,n_v
-        d = g%s_vertices - g%s_vertices(ns)
-        w = merge(exp(-0.5_dp*(d/in%drift_smoothing_width)**2), 0.0_dp, good)
+        dsv = g%s_vertices - g%s_vertices(ns)
+        w = merge(exp(-0.5_dp*(dsv/in%drift_smoothing_width)**2), 0.0_dp, good)
         S0 = sum(w)
-        S1 = sum(w*d)
-        S2 = sum(w*d**2)
+        S1 = sum(w*dsv)
+        S2 = sum(w*dsv**2)
         det = S0*S2 - S1**2
         if (det.gt.1.0d-12*S0*S2) then
-            A_new(ns)  = (S2*sum(w*dc%A(:, species)) - S1*sum(w*d*dc%A(:, species)))/det
-            B_new(ns)  = (S2*sum(w*dc%B(:, species)) - S1*sum(w*d*dc%B(:, species)))/det
-            dB_new(ns) = (S0*sum(w*d*dc%B(:, species)) - S1*sum(w*dc%B(:, species)))/det
+            V_new(ns)  = (S2*sum(w*dc%V(:, species)) - S1*sum(w*dsv*dc%V(:, species)))/det
+            D_new(ns)  = (S2*sum(w*dc%D(:, species)) - S1*sum(w*dsv*dc%D(:, species)))/det
+            dD_new(ns) = (S0*sum(w*dsv*dc%D(:, species)) - S1*sum(w*dc%D(:, species)))/det
         else   !only one surface with noticeable weight: its values, no slope
-            A_new(ns)  = sum(w*dc%A(:, species))/S0
-            B_new(ns)  = sum(w*dc%B(:, species))/S0
-            dB_new(ns) = 0.0_dp
+            V_new(ns)  = sum(w*dc%V(:, species))/S0
+            D_new(ns)  = sum(w*dc%D(:, species))/S0
+            dD_new(ns) = 0.0_dp
         endif
     enddo
 
     do ns = 1,n_v
-        if (B_new(ns).gt.0.0_dp) then
-            dc%B(ns, species) = B_new(ns)
-            dc%dB_meas(ns, species) = dB_new(ns)
-            dc%r_rest(ns, species) = (A_new(ns) - dB_new(ns))/B_new(ns) - qEcal_T(ns)
+        if (D_new(ns).gt.0.0_dp) then
+            dc%D(ns, species) = D_new(ns)
+            dc%dD_meas(ns, species) = dD_new(ns)
+            dc%r_rest(ns, species) = (V_new(ns) - dD_new(ns))/D_new(ns) - qEcal_T(ns)
         else
-            dc%B(ns, species) = 0.0_dp
-            dc%dB_meas(ns, species) = A_new(ns)
+            dc%D(ns, species) = 0.0_dp
+            dc%dD_meas(ns, species) = V_new(ns)
             dc%r_rest(ns, species) = 0.0_dp
         endif
     enddo
-    print*, 'drift smoothing of A and B (width ', in%drift_smoothing_width, ' in s): ', count(good), ' of ', n_v, &
+    print*, 'drift smoothing of V and D (width ', in%drift_smoothing_width, ' in s): ', count(good), ' of ', n_v, &
             ' vertices unbiased; biased: ', pack([(ns, ns=1,n_v)], .not.good)
-    print*, 'smoothed A at the vertices: ', A_new
-    print*, 'smoothed B at the vertices: ', dc%B(:, species)
-    print*, 'smoothed dB/ds at the vertices: ', dc%dB_meas(:, species)
-    print*, 'drift r from the smoothed A and B at the vertices: ', dc%r_rest(:, species)
+    print*, 'smoothed V at the vertices: ', V_new
+    print*, 'smoothed D at the vertices: ', dc%D(:, species)
+    print*, 'smoothed dD/ds at the vertices: ', dc%dD_meas(:, species)
+    print*, 'drift r from the smoothed V and D at the vertices: ', dc%r_rest(:, species)
 
 end subroutine smooth_measured_drift
 
@@ -1010,16 +1018,16 @@ subroutine calc_convection_coefficient_from_electric_field(species, boole_use_fi
     do i = 1,grid_size(1)+1
         electric_field = vertex_electric_field(i)
 
-        !q*E/T; with the fit function the random walk multiplies it by its fitted B, otherwise by the
-        !tabulated B here
-        dc%A(i, species) = start%particle_charge(species)*electric_field &
+        !q*E/T; with the fit function the random walk multiplies it by its fitted D, otherwise by the
+        !tabulated D here
+        dc%V(i, species) = start%particle_charge(species)*electric_field &
                            /(target_temperature(rad_from_s(g%s_vertices(i)), species)*ev2erg)
         if (in%boole_measured_drift) then
             !measured drift with the calibration field replaced by the current one
-            dc%qE_T(i, species) = dc%A(i, species)
-            dc%A(i, species) = dc%dB_meas(i, species) + dc%B(i, species)*(dc%r_rest(i, species) + dc%qE_T(i, species))
+            dc%qE_T(i, species) = dc%V(i, species)
+            dc%V(i, species) = dc%dD_meas(i, species) + dc%D(i, species)*(dc%r_rest(i, species) + dc%qE_T(i, species))
         elseif (.not.boole_use_fit_function) then
-            dc%A(i, species) = dc%B(i, species)*dc%A(i, species) + dc%A_from_first_run(i, species)
+            dc%V(i, species) = dc%D(i, species)*dc%V(i, species) + dc%V_from_first_run(i, species)
         endif
         if (dc%boole_thermo_table.and.(species.eq.2)) &
             dc%c_thermo(i, species) = thermodiffusion_table_value(g%s_vertices(i), electric_field)
@@ -1029,7 +1037,7 @@ subroutine calc_convection_coefficient_from_electric_field(species, boole_use_fi
     endif
 
     do ns = 1,grid_size(1)
-        dc%grad_A(ns, species) = (dc%A(ns+1, species)-dc%A(ns, species))/(g%s_vertices(ns+1)-g%s_vertices(ns))
+        dc%grad_V(ns, species) = (dc%V(ns+1, species)-dc%V(ns, species))/(g%s_vertices(ns+1)-g%s_vertices(ns))
     enddo
 
 end subroutine calc_convection_coefficient_from_electric_field

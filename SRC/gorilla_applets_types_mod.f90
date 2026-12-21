@@ -139,7 +139,7 @@ module gorilla_applets_types_mod
     integer  :: i_collision_mode = 1 !rmp_response_currents, self consistent electric field: stost iswmode (1=full, 4=pitch-angle only, 5=OU on v_par)
     integer  :: n_background_species = 2
     logical  :: boole_honest_tracing(2) !used in self consistent electric field: honest push (T) vs. random walk (F) per species
-    logical  :: boole_recompute_D(2)    !used in self consistent electric field: recompute D per species (T) or reuse cached A_and_B_<species>.dat (F)
+    logical  :: boole_recompute_D(2)    !used in self consistent electric field: recompute D per species (T) or reuse cached V_and_D_<species>.dat (F)
     integer  :: n_source_updates = 1                !used in self consistent electric field: outer source-tuning iterations
     logical  :: reduced_output = .false.            !used in self consistent electric field: write files only on the last EP update per source iteration
     real(dp) :: source_relaxation_factor = 1.0_dp   !used in self consistent electric field: alpha in S := S - alpha*(n - n_target)*factor_from_tracing_time
@@ -148,7 +148,7 @@ module gorilla_applets_types_mod
     real(dp) :: diffusion_tau = -1.0_dp             !used in self consistent electric field: tracing time [s] of the diffusion calibration (<=0 = hardcoded per species)
     real(dp) :: potential_relaxation_factor = 1.0_dp/3.0_dp  !used in self consistent electric field: under-relaxation of the potential update (not for boole_static_ne)
     real(dp) :: ion_tracing_time_limit = -1.0_dp     !used in self consistent electric field: maximum tracing time [s] of honestly traced ions (<= 0: time_step)
-    real(dp) :: thermodiffusion_coefficient = 0.0_dp !used in self consistent electric field: c = D12/D11 - 3/2 of the random walk, drift -c*B*d(ln T)/ds (0 = off; 3.5 in the 1/nu regime)
+    real(dp) :: thermodiffusion_coefficient = 0.0_dp !used in self consistent electric field: c = D12/D11 - 3/2 of the random walk, drift -c*D*d(ln T)/ds (0 = off; 3.5 in the 1/nu regime)
     logical  :: boole_adaptive_relaxation = .false. !used in self consistent electric field: per-shell relaxation factors adapted from the response of the charge imbalance (1D, starts at potential_relaxation_factor)
     character(len=256) :: restart_phi_file = ''    !used in self consistent electric field: phi_elec_1d_*_*.dat of an earlier run to start from (1D, '' = start from the initial potential)
     character(len=256) :: restart_source_file = '' !used in self consistent electric field: particle_source_*.dat of an earlier run to start from ('' = target density)
@@ -156,23 +156,23 @@ module gorilla_applets_types_mod
     real(dp) :: diffusion_tau_collisions = -1.0_dp  !used in self consistent electric field: >0 sets the calibration tracing time on each flux surface to this many local collision times (overrides diffusion_tau)
     real(dp) :: edge_buffer_width = 0.0_dp          !used in self consistent electric field: width in r/a of the outer buffer where shell densities blend into the target (0 = off)
     real(dp) :: diffusion_scan_s0 = -1.0_dp         !used in self consistent electric field: >0 calibrates only the flux surface closest to this s and stops (<=0 = all surfaces, then SCEF)
-    real(dp) :: diffusion_sigma_A_target = -1.0_dp  !used in self consistent electric field: >0 target statistical error [1/s] of the calibrated drift A; a surface whose error is larger is recalibrated with tau = 2B/(N sigma^2) (<=0 = off)
-    real(dp) :: diffusion_max_spread_cells = 1.0_dp !used in self consistent electric field: cap of that longer tau, final spread sqrt(2 B tau) <= this many cell widths (<=0 = no cap)
+    real(dp) :: diffusion_sigma_V_target = -1.0_dp  !used in self consistent electric field: >0 target statistical error [1/s] of the calibrated drift V; a surface whose error is larger is recalibrated with tau = 2D/(N sigma^2) (<=0 = off)
+    real(dp) :: diffusion_max_spread_cells = 1.0_dp !used in self consistent electric field: cap of that longer tau, final spread sqrt(2 D tau) <= this many cell widths (<=0 = no cap)
     character(len=256) :: thermodiffusion_table_file = '' !used in self consistent electric field: table of c(s, -dPhi/ds) for the electron random walk, overrides thermodiffusion_coefficient ('' = off)
-    logical  :: boole_measured_drift = .false.      !used in self consistent electric field: electron random walk with the measured calibration drift A and tabulated B (no fit), the calibration field replaced by the current one
-    integer  :: recalibration_mode = 0 !used in self consistent electric field: redo the A,B calibration (boole_recompute_D species) in the current field: 0 never, 1 before every source step after the first, 2 before every potential update after the first
+    logical  :: boole_measured_drift = .false.      !used in self consistent electric field: electron random walk with the measured calibration drift V and tabulated D (no fit), the calibration field replaced by the current one
+    integer  :: recalibration_mode = 0 !used in self consistent electric field: redo the V,D calibration (boole_recompute_D species) in the current field: 0 never, 1 before every source step after the first, 2 before every potential update after the first
     integer  :: collision_background_mode = 0 !used in self consistent electric field: collision coefficients of the target background 0 per prism (staircase), 1 evaluated exactly at the particle position at every collision, 2 linearly interpolated inside the tetrahedron from the values at its 4 vertices
     integer  :: source_buffer_mode = 0 !used in self consistent electric field: 0 source in the outer buffer (or outer 10%) kept fixed; 1 updated like elsewhere with |S| capped
     real(dp) :: source_buffer_bound_factor = 2.0_dp !used in self consistent electric field: cap for source_buffer_mode 1 = factor * max |S| outside the buffer
-    real(dp) :: drift_smoothing_width = 0.0_dp !used in self consistent electric field: >0 Gaussian width in s of the local linear smoothing of the measured A and B over the unbiased surfaces (r is formed afterwards) (boole_measured_drift; 0 = off)
+    real(dp) :: drift_smoothing_width = 0.0_dp !used in self consistent electric field: >0 Gaussian width in s of the local linear smoothing of the measured V and D over the unbiased surfaces (r is formed afterwards) (boole_measured_drift; 0 = off)
     logical  :: boole_write_3d_update = .false. !used in self consistent electric field: write per potential update the prism densities, the 3D vertex charge and the unrelaxed 3D potential step (also for 1D updates)
     logical  :: boole_ion_electron_collisions = .true. !used in self consistent electric field and collisions without background updates: .false. switches off the collisions of ion test particles (species 1) with the background electrons
     real(dp) :: electron_tracing_time_limit = -1.0_dp !used in self consistent electric field: maximum tracing time [s] of honestly traced electrons (<= 0: time_step)
     real(dp) :: calibration_bias_tolerance = 0.02_dp !used in self consistent electric field: a calibrated surface counts as biased if more than this fraction of its test particles was mirrored at the axis or lost at the edge
     real(dp) :: rw_ghost_layer_width = 0.0_dp !used in self consistent electric field: >0 width in r/a of the outer ghost layer of the random walk (reservoir at the target density; walkers absorbed at its inner edge, inflow fitted so that the last inner shell is at the target; 0 = off)
     real(dp) :: ion_krook_rate = 0.0_dp !used in self consistent electric field: >0 maximum rate [1/s] of the soft (Krook) ion layer beyond the ghost-layer wall (honestly traced ions are removed there at the rate nu_K(s), ramped linearly from 0 at the wall to ion_krook_rate at half the layer, and refilled at nu_K*n_target; 0 = off)
-    real(dp) :: diffusion_sigma_dphi_target = -1.0_dp !used in self consistent electric field: >0 per-surface target [V] of the calibration error of A, expressed as the equivalent error of dPhi/d(r/a) of the walk's zero-flux density shape: sigma_A target = this*B/(T_e[eV]*2 r/a) (overrides diffusion_sigma_A_target; sigma(E_r) = this/a)
-    real(dp) :: diffusion_max_particle_factor = 1.0_dp !used in self consistent electric field: where the spread cap stops the calibration time below what the sigma_A target needs, the second pass uses up to this factor times n_particles_diffusion test particles (1 = always n_particles_diffusion)
+    real(dp) :: diffusion_sigma_dphi_target = -1.0_dp !used in self consistent electric field: >0 per-surface target [volt] of the calibration error of V, expressed as the equivalent error of dPhi/d(r/a) of the walk's zero-flux density shape: sigma_V target = this*D/(T_e[eV]*2 r/a) (overrides diffusion_sigma_V_target; sigma(E_r) = this/a)
+    real(dp) :: diffusion_max_particle_factor = 1.0_dp !used in self consistent electric field: where the spread cap stops the calibration time below what the sigma_V target needs, the second pass uses up to this factor times n_particles_diffusion test particles (1 = always n_particles_diffusion)
     logical :: boole_write_response_matrix = .false. !used in self consistent electric field: write per species and potential update the density produced by the markers born in each flux shell (response_matrix_species<k>_<src>_<upd>.dat), absolute (before the exit-time correction)
     end type input_t
 
@@ -272,19 +272,19 @@ module gorilla_applets_types_mod
     type(delta_s_delta_s_squared_t) :: s
 
     type diffusion_coefficients
-    real(dp), dimension(:,:), allocatable :: A                ! (grid_size+1, species)
-    real(dp), dimension(:,:), allocatable :: A_from_first_run ! (grid_size+1, species)
-    real(dp), dimension(:,:), allocatable :: B                ! (grid_size+1, species)
-    real(dp), dimension(:,:), allocatable :: grad_A           ! (grid_size,   species)
-    real(dp), dimension(:,:), allocatable :: grad_B           ! (grid_size,   species)
-    real(dp), dimension(4,2)              :: polynomial_coefficients_for_B
-    real(dp), dimension(3,2)              :: polynomial_coefficients_for_A
-    logical,  dimension(2)                :: boole_cached_data_loaded = .false. ! (species) A_and_B_species<k>.dat read in
+    real(dp), dimension(:,:), allocatable :: V                ! (grid_size+1, species)
+    real(dp), dimension(:,:), allocatable :: V_from_first_run ! (grid_size+1, species)
+    real(dp), dimension(:,:), allocatable :: D                ! (grid_size+1, species)
+    real(dp), dimension(:,:), allocatable :: grad_V           ! (grid_size,   species)
+    real(dp), dimension(:,:), allocatable :: grad_D           ! (grid_size,   species)
+    real(dp), dimension(4,2)              :: polynomial_coefficients_for_D
+    real(dp), dimension(3,2)              :: polynomial_coefficients_for_V
+    logical,  dimension(2)                :: boole_cached_data_loaded = .false. ! (species) V_and_D_species<k>.dat read in
     real(dp), dimension(:,:), allocatable :: c_thermo         ! (grid_size+1, species) thermodiffusion c at the vertices (table)
     real(dp), dimension(:),   allocatable :: tab_s            ! thermodiffusion table: s of the rows
     real(dp), dimension(:,:), allocatable :: tab_E, tab_c     ! (n_E, n_s): -dPhi/ds [statV] (ascending) and c
     logical                               :: boole_thermo_table = .false.
-    real(dp), dimension(:,:), allocatable :: E_cal, dB_meas, r_rest, qE_T ! (grid_size+1, species): calibration field -dPhi/ds, B' of the table, (A-B')/B - qE_cal/T, current qE/T
+    real(dp), dimension(:,:), allocatable :: E_cal, dD_meas, r_rest, qE_T ! (grid_size+1, species): calibration field -dPhi/ds, D' of the table, (V-D')/D - qE_cal/T, current qE/T
     real(dp), dimension(:,:), allocatable :: frac_axis, frac_edge ! (grid_size+1, species): fraction of calibration test particles mirrored at the axis / lost at the edge (1 = not calibrated)
     end type diffusion_coefficients
 

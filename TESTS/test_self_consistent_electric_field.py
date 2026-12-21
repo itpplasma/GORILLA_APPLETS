@@ -6,7 +6,7 @@ Uses the input files of EXAMPLES/self_consistent_electric_field/ as blueprints,
 so the shipped example is checked to parse and run, and overrides only what is
 needed for a short CI run: the shared VMEC test equilibrium instead of the
 W7-X file the example points to, a small grid, few particles, a fresh
-diffusion calibration for both species (no cached A_and_B_species<k>.dat) and
+diffusion calibration for both species (no cached V_and_D_species<k>.dat) and
 one source update after two electric potential updates. The fixed cost is
 splining the VMEC equilibrium (about 6 s).
 
@@ -50,8 +50,8 @@ WORK_DIR = env_path("WORK_DIR")
 EXAMPLE_DIR = APPLETS_ROOT / "EXAMPLES" / "self_consistent_electric_field"
 REFERENCE_DIR = APPLETS_ROOT / "TESTS" / "REFERENCE" / "self_consistent_electric_field"
 REFERENCE_FILES = [
-    "A_and_B_species1.dat",     # diffusion calibration
-    "A_and_B_species2.dat",
+    "V_and_D_species1.dat",     # diffusion calibration
+    "V_and_D_species2.dat",
     "phi_elec_1d_1_1.dat",      # electric potential updates
     "phi_elec_1d_1_2.dat",
     "one_d_densities1_1.dat",   # flux-surface densities

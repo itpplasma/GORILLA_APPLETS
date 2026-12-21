@@ -58,7 +58,7 @@ subroutine calc_self_consistent_electric_field
     if ((in%update_dimension.eq.3) .or. in%boole_write_3d_update) call initialize_3d_update_grid
 
     !Prep diffusion coefficients once per species that will use the random walk.
-    !Skipping this step reuses the cached A_and_B_species<species>.dat if present.
+    !Skipping this step reuses the cached V_and_D_species<species>.dat if present.
     do species = 1,2
         if ((.not.in%boole_honest_tracing(species)).and.in%boole_recompute_D(species)) then
             call calc_diffusion_coefficients(species)
@@ -153,7 +153,7 @@ subroutine run_scef_iterations(source_step)
     boole_ion_layer = in%ion_krook_rate.gt.0.0_dp
 
     do i = 1, max(in%n_electric_potential_updates,1)
-        !Optional recalibration of the random-walk A,B in the current field (the first update uses the
+        !Optional recalibration of the random-walk V,D in the current field (the first update uses the
         !calibration done before the loop): recalibration_mode 1 before the first update of every later
         !source step, 2 before every later update. The calibration reallocates start, weights and exit_data
         !for its own test particles; initialize_exit_data and calc_starting_conditions restore them, exactly
@@ -162,10 +162,10 @@ subroutine run_scef_iterations(source_step)
             ((in%recalibration_mode.eq.2) .and. ((source_step.gt.1).or.(i.gt.1)))) then
             do species = 1,2
                 if ((.not.in%boole_honest_tracing(species)).and.in%boole_recompute_D(species)) then
-                    print*, 'recalibrating A,B of species ', species, ' before update ', i, ' of source step ', source_step
+                    print*, 'recalibrating V,D of species ', species, ' before update ', i, ' of source step ', source_step
                     call calc_diffusion_coefficients(species)
                     call save_calibration_files(species, source_step, i)
-                    !the walk caches the drift rest r and dB/ds of the file it read first; reread the new one
+                    !the walk caches the drift rest r and dD/ds of the file it read first; reread the new one
                     dc%boole_cached_data_loaded(species) = .false.
                 endif
             enddo
@@ -378,7 +378,7 @@ end subroutine push_ion_refill_markers
 
 subroutine save_calibration_files(species, source_step, i)
 
-    !Keep a copy of the calibration output of every recalibration: A_and_B_species<k>_<source_step>_<i>.dat
+    !Keep a copy of the calibration output of every recalibration: V_and_D_species<k>_<source_step>_<i>.dat
     !and calibration_quality_species<k>_<source_step>_<i>.dat (the plain names are overwritten each time).
 
     integer, intent(in) :: species, source_step, i
@@ -388,7 +388,7 @@ subroutine save_calibration_files(species, source_step, i)
     logical :: exists
 
     write(suffix,'(i0,a,i0,a,i0,a)') species, '_', source_step, '_', i, '.dat'
-    base(1) = 'A_and_B_species'
+    base(1) = 'V_and_D_species'
     base(2) = 'calibration_quality_species'
     do j = 1, 2
         inquire(file=trim(base(j))//char(48+species)//'.dat', exist=exists)

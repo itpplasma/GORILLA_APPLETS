@@ -687,7 +687,7 @@ subroutine delete_scef_output_files
     !particle_source_<k>.dat) are removed by pattern: a shorter run would otherwise leave stale
     !higher-index files behind. number_of_lost_particles.dat is appended to during the run.
     !Keep this in sync with print_data above and write_particle_source in
-    !utils_scef_particle_init_mod. Cached inputs such as A_and_B_species<k>.dat are deliberately kept.
+    !utils_scef_particle_init_mod. Cached inputs such as V_and_D_species<k>.dat are deliberately kept.
 
     call execute_command_line('rm -f'                                                  // &
                               ' number_of_lost_particles.dat'                          // &

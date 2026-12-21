@@ -18,8 +18,8 @@ subroutine read_self_consistent_electric_field_inp_into_type
     real(dp) :: source_buffer_bound_factor, drift_smoothing_width, calibration_bias_tolerance, electron_tracing_time_limit, rw_ghost_layer_width, ion_krook_rate
     logical :: boole_ion_electron_collisions, boole_write_3d_update, boole_write_response_matrix
     integer :: recalibration_mode
-    real(dp) :: thermodiffusion_coefficient, ion_tracing_time_limit, diffusion_sigma_A_target, diffusion_max_spread_cells, &
-                diffusion_sigma_dphi_target, diffusion_max_particle_factor
+    real(dp) :: thermodiffusion_coefficient, ion_tracing_time_limit, diffusion_sigma_V_target, diffusion_max_spread_cells, &
+                diffusion_sigma_dphi_target, diffusion_max_particle_factor, diffusion_sigma_A_target
     character(len=256) :: thermodiffusion_table_file
     logical ::boole_squared_moments, boole_point_source, boole_collisions, boole_precalc_collisions, boole_refined_sqrt_g, &
                boole_monoenergetic, boole_linear_density_simulation, boole_antithetic_variate, &
@@ -44,11 +44,11 @@ subroutine read_self_consistent_electric_field_inp_into_type
     & quasineutrality_tol, i_collision_mode, n_particles_diffusion, diffusion_scan_s0, diffusion_tau, &
     & diffusion_tau_collisions, edge_buffer_width, noise_tolerance_factor, potential_relaxation_factor, &
     & boole_adaptive_relaxation, restart_phi_file, restart_source_file, thermodiffusion_coefficient, &
-    & ion_tracing_time_limit, diffusion_sigma_A_target, diffusion_max_spread_cells, thermodiffusion_table_file, &
+    & ion_tracing_time_limit, diffusion_sigma_V_target, diffusion_max_spread_cells, thermodiffusion_table_file, &
     & boole_measured_drift, recalibration_mode, boole_continuous_background, source_buffer_mode, &
     & source_buffer_bound_factor, collision_background_mode, drift_smoothing_width, calibration_bias_tolerance, &
     & boole_ion_electron_collisions, electron_tracing_time_limit, boole_write_3d_update, rw_ghost_layer_width, ion_krook_rate, diffusion_sigma_dphi_target, &
-    & diffusion_max_particle_factor, boole_write_response_matrix
+    & diffusion_max_particle_factor, boole_write_response_matrix, diffusion_sigma_A_target
 
     quasineutrality_tol = 0.0_dp   !optional in the .inp: no early exit unless set
     i_collision_mode = 1           !optional: full collision operator
@@ -64,19 +64,20 @@ subroutine read_self_consistent_electric_field_inp_into_type
     ion_tracing_time_limit = -1.0_dp      !optional: ions traced up to time_step
     restart_phi_file = ''        !optional: start from the initial potential
     restart_source_file = ''     !optional: start from the target density as source
-    diffusion_sigma_A_target = -1.0_dp    !optional: calibration time from the collision time only
+    diffusion_sigma_V_target = -1.0_dp    !optional: calibration time from the collision time only
+    diffusion_sigma_A_target = -1.0_dp    !deprecated old name of diffusion_sigma_V_target, still read
     diffusion_sigma_dphi_target = -1.0_dp !optional: no per-surface target from the equivalent dPhi/d(r/a) error
     diffusion_max_particle_factor = 1.0_dp !optional: always n_particles_diffusion test particles
     boole_write_response_matrix = .false. !optional: no response matrices
     diffusion_max_spread_cells = 1.0_dp   !optional
     thermodiffusion_table_file = ''       !optional: constant thermodiffusion_coefficient
-    boole_measured_drift = .false.        !optional: walk with the fitted ln B and the field drift only
-    recalibration_mode = 0                !optional: 0 calibrate A,B once; 1 also before every later source step; 2 before every later potential update
+    boole_measured_drift = .false.        !optional: walk with the fitted ln D and the field drift only
+    recalibration_mode = 0                !optional: 0 calibrate V,D once; 1 also before every later source step; 2 before every later potential update
     boole_continuous_background = .false.   !optional, legacy: .true. = collision_background_mode 1
     collision_background_mode = 0           !optional: 0 per prism (staircase), 1 exact at the particle, 2 linear in the tetrahedron
     source_buffer_mode = 0                !optional: 0 source in the edge buffer not updated; 1 updated, |S| capped
     source_buffer_bound_factor = 2.0_dp   !optional: cap for source_buffer_mode 1, times max |S| outside the buffer
-    drift_smoothing_width = 0.0_dp        !optional: no smoothing of the measured A and B
+    drift_smoothing_width = 0.0_dp        !optional: no smoothing of the measured V and D
     calibration_bias_tolerance = 0.02_dp  !optional: biased surface = more than 2 % of the test particles hit the axis or the edge
     boole_ion_electron_collisions = .true. !optional: ions also collide with the background electrons
     electron_tracing_time_limit = -1.0_dp  !optional: honestly traced electrons up to time_step
@@ -137,7 +138,15 @@ subroutine read_self_consistent_electric_field_inp_into_type
     in%ion_tracing_time_limit = ion_tracing_time_limit
     in%restart_phi_file = restart_phi_file
     in%restart_source_file = restart_source_file
-    in%diffusion_sigma_A_target = diffusion_sigma_A_target
+    if (diffusion_sigma_A_target > 0.0_dp) then
+        if (diffusion_sigma_V_target > 0.0_dp) then
+            print*, 'Error: both diffusion_sigma_V_target and its old name diffusion_sigma_A_target are set'
+            stop
+        endif
+        print*, 'Warning: diffusion_sigma_A_target is deprecated, use diffusion_sigma_V_target'
+        diffusion_sigma_V_target = diffusion_sigma_A_target
+    endif
+    in%diffusion_sigma_V_target = diffusion_sigma_V_target
     in%diffusion_sigma_dphi_target = diffusion_sigma_dphi_target
     in%diffusion_max_particle_factor = max(diffusion_max_particle_factor, 1.0_dp)
     in%boole_write_response_matrix = boole_write_response_matrix
