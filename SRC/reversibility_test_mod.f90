@@ -683,8 +683,8 @@ if(boole_diag_reversibility_test) stop
         double precision, intent(inout)                 :: vpar, energy_eV
         integer, intent(inout)                          :: ind_tetr
 !
-        integer, intent(out)                            :: iface
-        double precision, intent(out)                   :: perpinv, perpinv2
+        integer, intent(inout)                          :: iface
+        double precision, intent(inout)                 :: perpinv, perpinv2
 !
         double precision                                :: vmod, vperp_disturbed, vperp2
         double precision, dimension(3)                  :: x_disturbed, z_save
